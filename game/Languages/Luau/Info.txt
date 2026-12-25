@@ -1,0 +1,10 @@
+Luau -> Luau compiler (copy/normalize real source into the shared output tree).
+
+Source of truth: code/ (Roblox service folders, same shape as game/output).
+Staging: out/
+Final: game/output via directory merge (does not wipe Java files).
+
+Run:
+  ./compile.sh
+  ./compile.ps1
+  node backend/RunAutoCompiler.js

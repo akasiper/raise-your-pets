@@ -1,0 +1,8 @@
+**/Packages/**
+**/_Index/**
+**/._*
+**/*.md
+**/*.json
+**/*.js
+**/*.project.json
+**/ProfileStore.luau

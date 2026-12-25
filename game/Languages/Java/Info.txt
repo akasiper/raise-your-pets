@@ -1,0 +1,12 @@
+Java -> Luau compiler.
+
+Source of truth: code/ (Roblox service folders, same shape as game/output).
+Staging: out/
+Final: game/output via directory merge (does not wipe Luau files).
+
+Run:
+  ./compile.sh
+  ./compile.ps1
+  node backend/RunAutoCompiler.js
+
+This compiler parses real .java files. Empty Default.java stubs are skipped.

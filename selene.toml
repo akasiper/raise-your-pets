@@ -1,0 +1,15 @@
+std = "roblox"
+exclude = [
+    "**/Packages/**",
+    "**/_Index/**",
+    "**/._*",
+    "**/.DS_Store",
+    "**/ProfileStore.luau",
+    "game/output/ServerStorage/Modules/ProfileStore.luau",
+    "game/Languages/Luau/code/ServerStorage/Modules/ProfileStore.luau",
+]
+
+[lints]
+global_usage = "allow"
+mixed_table = "allow"
+unused_variable = "allow"

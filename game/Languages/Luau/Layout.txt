@@ -1,0 +1,53 @@
+my-compiler/
+├─ src/
+│  ├─ frontends/
+│  │  ├─ javascript/
+│  │  │  ├─ lexer.ts
+│  │  │  ├─ parser.ts
+│  │  │  └─ ast.ts
+│  │  ├─ csharp/
+│  │  ├─ cpp/
+│  │  └─ java/
+│  │
+│  ├─ ir/
+│  │  ├─ nodes.ts
+│  │  ├─ types.ts
+│  │  └─ controlFlow.ts
+│  │
+│  ├─ optimizer/
+│  │  ├─ constantFolding.ts
+│  │  ├─ deadCode.ts
+│  │  └─ inlining.ts
+│  │
+│  ├─ backend/
+│  │  └─ luau/
+│  │     ├─ emitter.ts
+│  │     └─ runtime.ts
+│  │
+│  └─ cli/
+│     └─ main.ts
+│
+├─ out/
+│  └─ game/
+│     └─ PlayerMovement.lua
+│
+└─ default.project.json
+
+
+
+
+
+User Code (JS / C# / C++ / Java)
+            ↓
+        Frontends
+ (Lexer → Parser → AST per language)
+            ↓
+   Common Intermediate Representation (IR)
+            ↓
+   Optimizer (language-agnostic)
+            ↓
+     Luau Code Generator
+            ↓
+     Luau (.lua) files
+            ↓
+   Rojo → Roblox Studio → Game

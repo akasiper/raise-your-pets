@@ -1,0 +1,8 @@
+{
+  "name": "raise-your-pets",
+  "private": true,
+  "description": "Raise Your Pets — compilers write into game/output",
+  "scripts": {
+    "compile": "bash game/Languages/compile-all.sh"
+  }
+}

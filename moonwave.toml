@@ -1,0 +1,18 @@
+[package]
+name = "raise-your-pets"
+version = "0.1.0"
+description = "Raise Your Pets"
+authors = ["akasiper"]
+
+[build]
+source = "src"
+output = "docs"
+format = "html"
+include_private = false
+
+[[build.rules]]
+match = "**/*.lua"
+kind = "library"
+
+[build.theme]
+name = "dark"

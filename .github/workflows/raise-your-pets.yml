@@ -1,0 +1,300 @@
+name: raise-your-pets
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - develop
+      - staging
+      - 'feature/*'
+      - 'release/*'
+      - 'hotfix/*'
+  pull_request:
+    branches:
+      - main
+      - master
+      - develop
+      - staging
+      - 'feature/*'
+      - 'release/*'
+      - 'hotfix/*'
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'schedule' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Foreman
+        uses: Roblox/setup-foreman@v3
+        with:
+          version: "*"
+          token: ${{ secrets.GITHUB_TOKEN }}
+          allow-external-github-orgs: true
+
+      - name: Lint with Selene
+        run: |
+          if [ -d game/output ]; then
+            selene --allow-warnings game/output
+          else
+            echo "No Luau lint root found; skipping"
+          fi
+
+  style:
+    name: Styling
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'schedule' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Stylua check
+        uses: JohnnyMorganz/stylua-action@v4
+        with:
+          version: "2.3.0"
+          token: ${{ secrets.GITHUB_TOKEN }}
+          args: "--check --glob 'game/output/**/*.luau' --glob '!**/Packages/**' --glob '!**/_Index/**' --glob '!**/._*' ."
+
+  species-wanted-e2e:
+    name: SpeciesWanted ProfileStore + PSA Discord e2e
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'schedule' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Python Open Cloud dependencies
+        run: |
+          python -m pip install --only-binary=:all: pip==25.0.1
+          python -m pip install --only-binary=:all: -r game/Languages/Python/requirements.txt
+
+      - name: Seed SpeciesWanted, grade species, post Discord
+        env:
+          ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
+          RAISE_YOUR_PETS_GLOBAL_API_KEY: ${{ secrets.RAISE_YOUR_PETS_GLOBAL_API_KEY }}
+          METADATA_AUTH_TOKEN: ${{ secrets.METADATA_AUTH_TOKEN }}
+          PSA_BOT_DISCORD_WEBHOOK_URL: ${{ secrets.PSA_BOT_DISCORD_WEBHOOK_URL }}
+          RAISE_YOUR_PETS_ENV: raise_your_pets
+          RAISE_YOUR_PETS_UNIVERSE_ID: ${{ vars.RAISE_YOUR_PETS_UNIVERSE_ID }}
+          RAISE_YOUR_PETS_PLACE_ID: ${{ vars.RAISE_YOUR_PETS_PLACE_ID }}
+          OPENCLOUD_ALLOW_DRY_RUN: "false"
+        run: |
+          if [ -z "${RAISE_YOUR_PETS_UNIVERSE_ID}" ]; then
+            echo "RAISE_YOUR_PETS_UNIVERSE_ID is not set yet; skip live e2e until the place is published."
+            exit 0
+          fi
+          python game/Languages/Python/run_species_wanted_e2e.py --env raise_your_pets --top 5
+
+      - name: Upload species wanted report
+        uses: actions/upload-artifact@v4
+        with:
+          name: species-wanted-report
+          path: game/Languages/Python/artifacts/species_wanted_report.json
+          if-no-files-found: warn
+
+  species-wanted-cron:
+    name: SpeciesWanted status rotate (6h)
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Python Open Cloud dependencies
+        run: |
+          python -m pip install --only-binary=:all: pip==25.0.1
+          python -m pip install --only-binary=:all: -r game/Languages/Python/requirements.txt
+
+      - name: Rotate seed statuses + Discord board
+        env:
+          ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
+          RAISE_YOUR_PETS_GLOBAL_API_KEY: ${{ secrets.RAISE_YOUR_PETS_GLOBAL_API_KEY }}
+          PSA_BOT_DISCORD_WEBHOOK_URL: ${{ secrets.PSA_BOT_DISCORD_WEBHOOK_URL }}
+          RAISE_YOUR_PETS_ENV: raise_your_pets
+          RAISE_YOUR_PETS_UNIVERSE_ID: ${{ vars.RAISE_YOUR_PETS_UNIVERSE_ID }}
+          RAISE_YOUR_PETS_PLACE_ID: ${{ vars.RAISE_YOUR_PETS_PLACE_ID }}
+          OPENCLOUD_ALLOW_DRY_RUN: "false"
+        run: |
+          if [ -z "${RAISE_YOUR_PETS_UNIVERSE_ID}" ]; then
+            echo "RAISE_YOUR_PETS_UNIVERSE_ID is not set yet; skip 6h Discord sync until the place is published."
+            exit 0
+          fi
+          python game/Languages/Python/run_species_wanted_e2e.py --env raise_your_pets --top 5 --rotate-status
+
+  opencloud-bridge:
+    name: Open Cloud universe probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Python Open Cloud dependencies
+        run: |
+          python -m pip install --only-binary=:all: pip==25.0.1
+          python -m pip install --only-binary=:all: -r game/Languages/Python/requirements.txt
+
+      - name: Stream GitHub secrets into Open Cloud env and probe
+        env:
+          ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
+          RAISE_YOUR_PETS_GLOBAL_API_KEY: ${{ secrets.RAISE_YOUR_PETS_GLOBAL_API_KEY }}
+          METADATA_AUTH_TOKEN: ${{ secrets.METADATA_AUTH_TOKEN }}
+          RAISE_YOUR_PETS_ENV: raise_your_pets
+          RAISE_YOUR_PETS_UNIVERSE_ID: ${{ vars.RAISE_YOUR_PETS_UNIVERSE_ID }}
+          RAISE_YOUR_PETS_PLACE_ID: ${{ vars.RAISE_YOUR_PETS_PLACE_ID }}
+          ROBLOX_VAULT_ID: ${{ secrets.ROBLOX_VAULT_ID }}
+          ROBLOX_SECRET_STORE_ID: ${{ secrets.ROBLOX_SECRET_STORE_ID }}
+          PSA_BOT_DISCORD_WEBHOOK_URL: ${{ secrets.PSA_BOT_DISCORD_WEBHOOK_URL }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          ALERT_CHANNEL_ID: ${{ secrets.ALERT_CHANNEL_ID }}
+          OPENCLOUD_ALLOW_DRY_RUN: "true"
+        run: python game/Languages/Python/run_opencloud_bridge.py
+
+      - name: Upload Open Cloud snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencloud-snapshot
+          path: game/Languages/Python/artifacts/opencloud_snapshot.json
+          if-no-files-found: error
+
+      - name: Unit test dry-run bridge
+        env:
+          OPENCLOUD_ALLOW_DRY_RUN: "true"
+        run: python game/Languages/Python/tests/test_bridge_dry_run.py
+
+  species-grading-unit:
+    name: Species PSA grading unit tests
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'schedule' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Python Open Cloud dependencies
+        run: |
+          python -m pip install --only-binary=:all: pip==25.0.1
+          python -m pip install --only-binary=:all: -r game/Languages/Python/requirements.txt
+
+      - name: Run species grading tests
+        working-directory: game/Languages/Python
+        run: |
+          python - <<'PY'
+          import tests.test_species_grading as t
+          for name in sorted(dir(t)):
+              if name.startswith("test_"):
+                  getattr(t, name)()
+                  print("ok", name)
+          PY
+
+  deploy-roblox:
+    name: Deploy Raise Your Pets place (${{ github.ref_name }})
+    runs-on: ubuntu-latest
+    needs: [lint, style]
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Foreman (Rojo)
+        uses: Roblox/setup-foreman@v3
+        with:
+          version: "*"
+          token: ${{ secrets.GITHUB_TOKEN }}
+          allow-external-github-orgs: true
+
+      - name: Build place file
+        working-directory: game/output
+        run: |
+          set -euo pipefail
+          mkdir -p Games
+          rojo build default.project.json -o "Games/Raise-Your-Pets.rbxlx"
+
+      - name: Upload built place file artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: roblox-place-${{ github.ref_name }}
+          path: game/output/Games/Raise-Your-Pets.rbxlx
+          if-no-files-found: warn
+
+      - name: Upload place to Roblox Open Cloud
+        continue-on-error: true
+        working-directory: game/output
+        env:
+          ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
+          ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
+          RAISE_YOUR_PETS_UNIVERSE_ID: ${{ vars.RAISE_YOUR_PETS_UNIVERSE_ID }}
+          RAISE_YOUR_PETS_PLACE_ID: ${{ vars.RAISE_YOUR_PETS_PLACE_ID }}
+        run: |
+          set -euo pipefail
+          API_KEY="${ROBLOX_API_KEY:-${ANCIENT_WORLDS_GLOBAL_API_KEY:-}}"
+          if [ -z "${API_KEY}" ]; then
+            echo "Set ROBLOX_API_KEY (preferred) or ANCIENT_WORLDS_GLOBAL_API_KEY with universe place write scope" >&2
+            exit 1
+          fi
+          if [ -z "${RAISE_YOUR_PETS_UNIVERSE_ID}" ] || [ -z "${RAISE_YOUR_PETS_PLACE_ID}" ]; then
+            echo "Set repository variables RAISE_YOUR_PETS_UNIVERSE_ID and RAISE_YOUR_PETS_PLACE_ID" >&2
+            exit 1
+          fi
+          rojo upload default.project.json \
+            --api_key "${API_KEY}" \
+            --universe_id "${RAISE_YOUR_PETS_UNIVERSE_ID}" \
+            --asset_id "${RAISE_YOUR_PETS_PLACE_ID}"
+
+  notify-success:
+    needs: [lint, style, species-wanted-e2e, opencloud-bridge, deploy-roblox]
+    runs-on: ubuntu-latest
+    if: ${{ always() && github.event_name != 'schedule' && needs.lint.result == 'success' && needs.style.result == 'success' && needs.species-wanted-e2e.result == 'success' && needs.opencloud-bridge.result == 'success' && (needs.deploy-roblox.result == 'success' || needs.deploy-roblox.result == 'skipped') }}
+    steps:
+      - name: Success Notification
+        uses: sarisia/actions-status-discord@v1
+        continue-on-error: true
+        with:
+          webhook: ${{ secrets.DISCORD_WEBHOOK }}
+          status: success
+          title: "✅ Build Succeeded - ${{ github.repository }}"
+          color: 0x00FF00
+          description: "Build completed successfully."
+
+  notify-failure:
+    needs: [lint, style, species-wanted-e2e, opencloud-bridge, deploy-roblox]
+    runs-on: ubuntu-latest
+    if: ${{ always() && github.event_name != 'schedule' && (needs.lint.result == 'failure' || needs.style.result == 'failure' || needs.species-wanted-e2e.result == 'failure' || needs.opencloud-bridge.result == 'failure' || needs.deploy-roblox.result == 'failure') }}
+    steps:
+      - name: Failure Notification
+        uses: sarisia/actions-status-discord@v1
+        continue-on-error: true
+        with:
+          webhook: ${{ secrets.DISCORD_WEBHOOK }}
+          status: failure
+          title: "🚨 Build Failed - ${{ github.repository }}"
+          color: 0xFF0000
+          description: "Build failed. Check the workflow run for details."

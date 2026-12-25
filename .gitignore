@@ -1,0 +1,42 @@
+# Node modules
+node_modules/
+
+# Compiled staging
+game/Languages/Java/out/
+game/Languages/Luau/out/
+out/
+dist/
+build/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
+._*
+**/._*
+
+# IDE
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+game/Languages/Python/.env
+game/Languages/Python/artifacts/
+
+# Java / Maven
+game/Languages/Java/raise_your_pets/target/
+
+# Rojo
+game/output/sourcemap.json
+*.rbxl.lock
+*.rbxlx.lock
+roblox.yml

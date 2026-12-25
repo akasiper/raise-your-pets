@@ -1,0 +1,26 @@
+{
+  "language": "luau",
+  "updatedAt": "2026-12-25T22:27:29.807Z",
+  "files": [
+    "ReplicatedStorage/Events/MetadataRemote.luau",
+    "ReplicatedStorage/Shared/Constants/LuminaEndpoints.luau",
+    "ReplicatedStorage/Shared/Constants/MetadataEndpoints.luau",
+    "ReplicatedStorage/Shared/Libs/ChannelLog.luau",
+    "ReplicatedStorage/Shared/Libs/MetadataClient.luau",
+    "ReplicatedStorage/Shared/Libs/MetadataFactEmitter.luau",
+    "ReplicatedStorage/Shared/Libs/StructuredLog.luau",
+    "ReplicatedStorage/Shared/Partner/Epi.luau",
+    "ReplicatedStorage/Shared/Partner/PartnerEpi.luau",
+    "ReplicatedStorage/Shared/Version.luau",
+    "ServerScriptService/Services/DecisionReader.luau",
+    "ServerScriptService/Services/LuauGameBootstrap.luau",
+    "ServerScriptService/Services/MetadataFactEmitter.service.server.luau",
+    "ServerScriptService/Services/PetProfileService.luau",
+    "ServerScriptService/Services/RaiseYourPetsBootstrap.server.luau",
+    "ServerScriptService/Services/SpeciesWantedDataStoreService.luau",
+    "ServerStorage/Modules/MemoryCache.luau",
+    "ServerStorage/Modules/ProfileRecords.luau",
+    "ServerStorage/Modules/ProfileStore.luau",
+    "StarterPlayer/StarterPlayerScripts/Controllers/VersionBadge.client.luau"
+  ]
+}

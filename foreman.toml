@@ -1,0 +1,25 @@
+# This is Foreman's configuration file. You can edit it to tell Foreman about
+# new tools that you'd like to install, or to change versions of tools you
+# already have.
+
+# When adding new tools, make sure to run `foreman install` so that their
+# binaries are installed.
+
+# Put any tools you want to install here. To install Rojo 7, you'd use:
+# manually install the versions for these when ever they update
+
+# to check the latest updates of these just enter a random false version date run foreman install and
+# the terminal would automatically suggest all every single available updates versions
+
+# MUST RUN "foreman install"
+[tools]
+
+# Core Roblox development tools
+rojo = { github = "rojo-rbx/rojo", version = "7.6.1" }
+wally = { github = "UpliftGames/wally", version = "0.3.2" }
+selene = { github = "Kampfkarren/selene", version = "0.30.1" }
+stylua = { github = "JohnnyMorganz/stylua", version = "2.3.0" }
+darklua = { github = "seaofvoices/darklua", version = "0.18.0" }
+
+# Optional but useful
+remodel = { github = "rojo-rbx/remodel", version = "0.11.0" }

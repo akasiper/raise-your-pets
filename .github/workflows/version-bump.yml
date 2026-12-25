@@ -1,0 +1,68 @@
+# Bump the repo version after master changes.
+name: version-bump
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[version-bump]')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Bump version from VERSION
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bash scripts/bump-version.sh
+          git add VERSION README.md
+          if [ -f game/Languages/Luau/code/ReplicatedStorage/Shared/Version.luau ]; then
+            git add game/Languages/Luau/code/ReplicatedStorage/Shared/Version.luau
+          fi
+          if [ -f game/output/ReplicatedStorage/Shared/Version.luau ]; then
+            git add game/output/ReplicatedStorage/Shared/Version.luau
+          fi
+          if git diff --cached --quiet; then
+            echo "version-bump: nothing to commit"
+            exit 0
+          fi
+          version="$(tr -d '[:space:]' < VERSION)"
+          git commit -m "Bump version to ${version} [version-bump] [skip ci]"
+          git push origin HEAD:master
+
+      - name: Keep develop on the same version
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          git fetch origin develop
+          git checkout -B sync-develop origin/develop
+          if [ ! -f VERSION ] || [ ! -f scripts/sync-version.sh ]; then
+            echo "version-bump: develop is missing VERSION files; skip"
+            exit 0
+          fi
+          printf '%s\n' "$version" > VERSION
+          bash scripts/sync-version.sh
+          git add VERSION README.md
+          if [ -f game/Languages/Luau/code/ReplicatedStorage/Shared/Version.luau ]; then
+            git add game/Languages/Luau/code/ReplicatedStorage/Shared/Version.luau
+          fi
+          if [ -f game/output/ReplicatedStorage/Shared/Version.luau ]; then
+            git add game/output/ReplicatedStorage/Shared/Version.luau
+          fi
+          if git diff --cached --quiet; then
+            echo "version-bump: develop already at ${version}"
+          else
+            git commit -m "Sync version to ${version} [version-bump] [skip ci]"
+            git push origin HEAD:develop
+          fi

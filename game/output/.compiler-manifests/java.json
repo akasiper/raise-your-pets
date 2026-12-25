@@ -1,0 +1,21 @@
+{
+  "language": "java",
+  "updatedAt": "2026-12-25T22:27:29.759Z",
+  "files": [
+    "ReplicatedStorage/Shared/Libs/BehaviorDecisionTree.luau",
+    "ReplicatedStorage/Shared/Libs/BondSkillTransfer.luau",
+    "ReplicatedStorage/Shared/Libs/CascadingAnimal.luau",
+    "ReplicatedStorage/Shared/Libs/CascadingEnvironment.luau",
+    "ReplicatedStorage/Shared/Libs/CascadingWorldEvent.luau",
+    "ReplicatedStorage/Shared/Libs/EvolutionChaosTheory.luau",
+    "ReplicatedStorage/Shared/Libs/FactEmitter.luau",
+    "ReplicatedStorage/Shared/Libs/LiteCrystalBonding.luau",
+    "ReplicatedStorage/Shared/Libs/SpeciesAncestryLedger.luau",
+    "ReplicatedStorage/Shared/Libs/SpeciesBreeding.luau",
+    "ReplicatedStorage/Shared/Libs/SpeciesEncyclopediaEntry.luau",
+    "ServerScriptService/Services/CascadingWorldDynamics.luau",
+    "ServerScriptService/Services/ConflictResolutionService.luau",
+    "ServerScriptService/Services/JavaGameBootstrap.luau",
+    "ServerScriptService/Services/SpeciesWantedStats.luau"
+  ]
+}

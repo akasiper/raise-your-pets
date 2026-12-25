@@ -1,0 +1,28 @@
+{
+  "generator": "retain_lines",
+  "apply_to_files": ["src/**/*.luau"],
+  "skip_files": ["**/*.test.luau"],
+  
+  "bundle": {
+    "modules_identifier": "__DARKLUA_BUNDLE_MODULES",
+    "require_mode": {
+      "name": "path",
+      "sources": {
+        "@pkg": "./Packages"
+      }
+    }
+  },
+  
+  "rules": [
+    "remove_comments",
+    "remove_spaces",
+    {
+      "rule": "inject_global_value",
+      "identifier": "DEBUG",
+      "value": false
+    },
+    "remove_nil_declaration",
+    "compute_expression",
+    "remove_unused_if_branch"
+  ]
+}
