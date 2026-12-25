@@ -39,13 +39,16 @@ jobs:
           fi
           version="$(tr -d '[:space:]' < VERSION)"
           git commit -m "Bump version to ${version} [version-bump] [skip ci]"
-          git push origin HEAD:master
+          git push origin "HEAD:${GITHUB_REF_NAME}"
 
       - name: Keep develop on the same version
         run: |
           set -euo pipefail
           version="$(tr -d '[:space:]' < VERSION)"
-          git fetch origin develop
+          if ! git fetch origin develop; then
+            echo "version-bump: no develop branch; skip"
+            exit 0
+          fi
           git checkout -B sync-develop origin/develop
           if [ ! -f VERSION ] || [ ! -f scripts/sync-version.sh ]; then
             echo "version-bump: develop is missing VERSION files; skip"
