@@ -236,7 +236,7 @@ class OpenCloudClient:
                 logger.info("SDK set failed, using REST: %s", exc)
 
         if not self.config.universe_id:
-            raise RuntimeError("RAISE_YOUR_PETS_UNIVERSE_ID required to write DataStore entries")
+            raise RuntimeError("GAME_UNIVERSE_ID_1 required to write DataStore entries")
 
         url = (
             f"{OPEN_CLOUD_BASE}/datastores/v1/universes/{self.config.universe_id}"

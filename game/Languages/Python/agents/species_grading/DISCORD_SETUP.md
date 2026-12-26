@@ -26,5 +26,5 @@ Only when a species **letter grade** changes (e.g. `C → B`): amber upgrade / s
 
 1. Create `#most-wanted` + webhook  
 2. Set GitHub secret **`PSA_BOT_WEBHOOK_URL`** on **raise-your-pets**  
-3. Set Roblox Open Cloud credentials (`ANCIENT_WORLDS_GLOBAL_API_KEY` or `RAISE_YOUR_PETS_GLOBAL_API_KEY`, plus `RAISE_YOUR_PETS_UNIVERSE_ID` / `RAISE_YOUR_PETS_PLACE_ID`) for live DataStore. Until those exist, CI still posts the Discord board from synthetic grading.  
+3. Set Roblox Open Cloud credentials (`GLOBAL_API_KEY`, plus `GAME_UNIVERSE_ID_1` / `GAME_PLACE_ID_1`) for live DataStore. Fallbacks remain for older API key and ID names if those env vars exist. Until those exist, CI still posts the Discord board from synthetic grading.  
 4. Run `python run_species_grading.py` or `python run_species_wanted_e2e.py --top 5` (CI cron / workflow_dispatch also posts)

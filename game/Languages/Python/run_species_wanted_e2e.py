@@ -10,8 +10,10 @@ End-to-end SpeciesWanted + PSA grading smoke test for Raise Your Pets.
 Requires:
   secrets: PSA_BOT_WEBHOOK_URL (local/dev fallback: PSA_BOT_DISCORD_WEBHOOK_URL)
   live Open Cloud (optional until the place is published):
-    ANCIENT_WORLDS_GLOBAL_API_KEY or RAISE_YOUR_PETS_GLOBAL_API_KEY
-    RAISE_YOUR_PETS_UNIVERSE_ID / RAISE_YOUR_PETS_PLACE_ID
+    GLOBAL_API_KEY (fallbacks: ANCIENT_WORLDS_GLOBAL_API_KEY,
+    RAISE_YOUR_PETS_GLOBAL_API_KEY, ROBLOX_API_KEY)
+    GAME_UNIVERSE_ID_1 / GAME_PLACE_ID_1
+    (fallbacks: RAISE_YOUR_PETS_UNIVERSE_ID / RAISE_YOUR_PETS_PLACE_ID)
 """
 
 from __future__ import annotations
@@ -110,10 +112,10 @@ def probe_universe() -> Dict[str, Any]:
         "detail": "",
     }
     if not cfg.api_key:
-        result["detail"] = "missing ANCIENT_WORLDS_GLOBAL_API_KEY / RAISE_YOUR_PETS_GLOBAL_API_KEY"
+        result["detail"] = "missing GLOBAL_API_KEY"
         return result
     if not cfg.universe_id:
-        result["detail"] = "missing repository variable RAISE_YOUR_PETS_UNIVERSE_ID"
+        result["detail"] = "missing repository variable GAME_UNIVERSE_ID_1"
         return result
     try:
         client = OpenCloudClient(cfg)
@@ -257,11 +259,11 @@ def assert_report_ok(
 def missing_live_opencloud_names(cfg: Any) -> List[str]:
     missing: List[str] = []
     if not cfg.api_key:
-        missing.append("ANCIENT_WORLDS_GLOBAL_API_KEY / RAISE_YOUR_PETS_GLOBAL_API_KEY")
+        missing.append("GLOBAL_API_KEY")
     if not cfg.universe_id:
-        missing.append("RAISE_YOUR_PETS_UNIVERSE_ID")
+        missing.append("GAME_UNIVERSE_ID_1")
     if not cfg.place_id:
-        missing.append("RAISE_YOUR_PETS_PLACE_ID")
+        missing.append("GAME_PLACE_ID_1")
     return missing
 
 
