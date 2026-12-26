@@ -134,7 +134,7 @@ def test_behavior_tree_chooses_dynamically_by_factors():
 
 def test_from_entry_folds_opencloud_decision_trace():
     decision = {
-        "schema": "aw.decision.v1",
+        "schema": "siper.decision.v1",
         "behavior": {"selectedScenario": "kill_for_sport_uneaten"},
         "actions": [{"kind": "UpdateSpeciesGrade", "params": {"populationCount": 120}}],
     }

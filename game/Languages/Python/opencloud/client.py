@@ -261,14 +261,11 @@ class OpenCloudClient:
         raise last_exc
 
     # ------------------------------------------------------------------
-    # SiperDecisions (schemas siper.decision.v1 / legacy aw.decision.v1):
-    # Metadata -> Main decisions. Reads SiperDecisions first with fallback to AWDecisions.
+    # SiperDecisions (schema siper.decision.v1): Metadata -> Main decisions.
     # ------------------------------------------------------------------
     DECISIONS_STORE = "SiperDecisions"
-    LEGACY_DECISIONS_STORE = "AWDecisions"
     DECISIONS_TOPIC = "SiperDecisions"
     DECISION_SCHEMA = "siper.decision.v1"
-    VALID_DECISION_SCHEMAS = frozenset({"siper.decision.v1", "aw.decision.v1"})
 
     @staticmethod
     def decision_key(topic: str, species_or_class: str) -> str:
@@ -332,24 +329,19 @@ class OpenCloudClient:
         return payload
 
     def get_decision(self, topic: str, species_or_class: str) -> Optional[dict]:
-        """Read one decision (SiperDecisions primary, AWDecisions legacy fallback); returns None when missing, malformed or expired."""
+        """Read one decision from SiperDecisions; returns None when missing, malformed or expired."""
         import time
 
         key = self.decision_key(topic, species_or_class)
-        value: Optional[dict] = None
-        for store_name in (self.DECISIONS_STORE, self.LEGACY_DECISIONS_STORE):
-            try:
-                candidate = self.get_datastore_entry(store_name, key)
-            except Exception as exc:
-                logger.info("get_decision %s/%s: %s", store_name, key, exc)
-                continue
-            if isinstance(candidate, dict) and candidate:
-                value = candidate
-                break
-        if not isinstance(value, dict):
+        try:
+            value = self.get_datastore_entry(self.DECISIONS_STORE, key)
+        except Exception as exc:
+            logger.info("get_decision %s/%s: %s", self.DECISIONS_STORE, key, exc)
+            return None
+        if not isinstance(value, dict) or not value:
             return None
         schema = value.get("schema")
-        if schema is not None and schema not in self.VALID_DECISION_SCHEMAS:
+        if schema is not None and schema != self.DECISION_SCHEMA:
             return None
         expires = value.get("expiresAt")
         if isinstance(expires, (int, float)) and expires > 0 and time.time() >= expires:

@@ -1,12 +1,11 @@
 -- Compiled from Luau: ServerScriptService/Services/DecisionReader.luau
 -- Pass-through Luau -> Luau compiler (source files are copied/normalized, not replaced with stubs)
 
--- DecisionReader: Main-side reader for Metadata decisions (siper.decision.v1 / aw.decision.v1).
+-- DecisionReader: Main-side reader for Metadata decisions (siper.decision.v1).
 --
 -- Flow: Main emits thin facts -> Metadata POST /events/ingest -> Kafka/agents decide ->
--- Metadata writes decisions through Open Cloud (store `SiperDecisions`, legacy fallback
--- `AWDecisions`) -> this module caches them in MemoryStore and falls back to
--- ProfileStore / Open Cloud DataStore.
+-- Metadata writes decisions through Open Cloud (store `SiperDecisions`) -> this module
+-- caches them in MemoryStore and falls back to ProfileStore / Open Cloud DataStore.
 --
 -- Key shape:   decision_{topic}_{speciesOrClass}      e.g. decision_species-pulse_wolf
 --
@@ -20,16 +19,11 @@ local ServerStorage = game:GetService("ServerStorage")
 local MemoryCache = require(ServerStorage:WaitForChild("Modules"):WaitForChild("MemoryCache"))
 local ProfileRecords = require(ServerStorage:WaitForChild("Modules"):WaitForChild("ProfileRecords"))
 
-local PRIMARY_STORE_NAME = "SiperDecisions"
-local LEGACY_STORE_NAME = "AWDecisions"
+local STORE_NAME = "SiperDecisions"
 local CACHE_MAP = "SiperDecisions"
-local PRIMARY_MESSAGING_TOPIC = "SiperDecisions"
-local LEGACY_MESSAGING_TOPIC = "AWDecisions"
+local MESSAGING_TOPIC = "SiperDecisions"
 local KEY_PREFIX = "decision_"
-local VALID_SCHEMAS: { [string]: boolean } = {
-    ["siper.decision.v1"] = true,
-    ["aw.decision.v1"] = true,
-}
+local SCHEMA = "siper.decision.v1"
 local DEFAULT_POLL_SECONDS = 60
 
 local DecisionReader = {}
@@ -57,7 +51,7 @@ local function accept(key: string, decision: any)
     if typeof(decision) ~= "table" then
         return
     end
-    if decision.schema ~= nil and not VALID_SCHEMAS[decision.schema] then
+    if decision.schema ~= nil and decision.schema ~= SCHEMA then
         return
     end
     local previous = decisions[key]
@@ -124,10 +118,10 @@ function DecisionReader.onDecision(callback: (key: string, decision: any) -> ())
     end
 end
 
-local function readFromStore(storeName: string, key: string): any?
+local function readPermanent(key: string): any?
     -- ProfileStore first (in-experience persistence), then Open Cloud DataStore
     -- writeback that Metadata uses.
-    local fromProfile = ProfileRecords.get(storeName, key, {})
+    local fromProfile = ProfileRecords.get(STORE_NAME, key, {})
     if
         typeof(fromProfile) == "table"
         and (fromProfile.schema ~= nil or fromProfile.decision ~= nil)
@@ -135,22 +129,13 @@ local function readFromStore(storeName: string, key: string): any?
         return fromProfile
     end
     local ok, value = pcall(function()
-        return DataStoreService:GetDataStore(storeName):GetAsync(key)
+        return DataStoreService:GetDataStore(STORE_NAME):GetAsync(key)
     end)
     if not ok then
-        warn(`[DecisionReader] DataStore GetAsync {storeName}/{key} failed: {value}`)
+        warn(`[DecisionReader] DataStore GetAsync {STORE_NAME}/{key} failed: {value}`)
         return nil
     end
     return ProfileRecords.unwrap(value)
-end
-
-local function readPermanent(key: string): any?
-    -- Dual-read Step 1: try SiperDecisions first, fall back to legacy AWDecisions.
-    local primary = readFromStore(PRIMARY_STORE_NAME, key)
-    if primary ~= nil then
-        return primary
-    end
-    return readFromStore(LEGACY_STORE_NAME, key)
 end
 
 function DecisionReader.refreshKey(key: string): boolean
@@ -197,18 +182,15 @@ local function handleMessagingEvent(message)
     end
 end
 
-local function subscribeTopic(topicName: string)
+local function subscribeMessaging()
     local ok, err = pcall(function()
-        MessagingService:SubscribeAsync(topicName, handleMessagingEvent)
+        MessagingService:SubscribeAsync(MESSAGING_TOPIC, handleMessagingEvent)
     end)
     if not ok then
-        warn(`[DecisionReader] MessagingService subscribe {topicName} failed (polling only): {err}`)
+        warn(
+            `[DecisionReader] MessagingService subscribe {MESSAGING_TOPIC} failed (polling only): {err}`
+        )
     end
-end
-
-local function subscribeMessaging()
-    subscribeTopic(PRIMARY_MESSAGING_TOPIC)
-    subscribeTopic(LEGACY_MESSAGING_TOPIC)
 end
 
 function DecisionReader.start(options: { pollSeconds: number?, useMessaging: boolean? }?)

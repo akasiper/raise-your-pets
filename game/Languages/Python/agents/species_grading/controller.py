@@ -2,7 +2,7 @@
 Species Wanted / Dual-Axis PSA grading agent.
 
 Reads habit & behavior-tree signals from Roblox Open Cloud DataStores
-(`SpeciesWanted` + async Metadata writebacks in `SiperDecisions` / legacy `AWDecisions`), recomputes
+(`SpeciesWanted` + async Metadata writebacks in `SiperDecisions`), recomputes
 dynamic dual-axis PSA ratings, persists the leaderboard, and posts Discord embeds:
 
 - Axis 1 (Power / Threat Potential): Letter grade F, D, C, B, A, S, SS, SSS, SSS+
@@ -290,7 +290,7 @@ def _from_entry(species_id: str, raw: Any, decision: Optional[dict] = None) -> S
         temperament_label=str(data.get("temperament_label") or data.get("temperamentLabel") or "Neutral"),
     )
 
-    # Fold latest async Metadata Behavior-Tree decision from Open Cloud SiperDecisions (fallback AWDecisions) if present.
+    # Fold latest async Metadata Behavior-Tree decision from Open Cloud SiperDecisions if present.
     if isinstance(decision, dict):
         trace = decision.get("behavior")
         if isinstance(trace, dict) and trace.get("selectedScenario"):

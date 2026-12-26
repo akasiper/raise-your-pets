@@ -45,7 +45,7 @@ Open `Raise Your Pets.rbxlx` (or the Rojo-built place) in Studio. Universe / pla
 
 - Permanent player / species records: **ProfileStore**
 - Short-lived cache: **MemoryStoreService**
-- Metadata decisions still arrive through Open Cloud (`AWDecisions`) and are cached in MemoryStore
+- Metadata decisions still arrive through Open Cloud (`SiperDecisions`) and are cached in MemoryStore
 
 ### Species PSA / Most Wanted e2e
 

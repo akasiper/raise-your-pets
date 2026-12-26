@@ -1,7 +1,6 @@
 """
-Ops CLI for the SiperDecisions DataStore (schemas siper.decision.v1 / legacy aw.decision.v1).
+Ops CLI for the SiperDecisions DataStore (schema siper.decision.v1).
 
-Reads SiperDecisions first with fallback to legacy AWDecisions.
 Metadata is the normal writer; this mirrors its writeback shape so ops can
 inspect or inject a decision. Main reads the same keys via DecisionReader.luau.
 
@@ -56,7 +55,7 @@ def _parse_params(items: list[str]) -> Dict[str, Any]:
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Read/write SiperDecisions (fallback: AWDecisions; schemas siper.decision.v1 / aw.decision.v1)"
+        description="Read/write SiperDecisions (schema siper.decision.v1)"
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 

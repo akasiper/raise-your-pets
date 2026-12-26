@@ -16,7 +16,7 @@ package com.siper_studios.raise_your_pets.server;
  * - Immediate lightweight tree choices run locally here.
  * - Animal/species/CPU state updates and dual-axis PSA recalcs are NOT live on hot network
  *   buffer pipelines; notable outcomes emit thin facts (`aw.fact.v1`) via FactEmitter ->
- *   Metadata POST /events/ingest -> Kafka -> Behavior Tree + Redis memo -> Open Cloud AWDecisions.
+ *   Metadata POST /events/ingest -> Kafka -> Behavior Tree + Redis memo -> Open Cloud SiperDecisions.
  */
 public class CascadingWorldDynamics {
 	private int eventSeq;

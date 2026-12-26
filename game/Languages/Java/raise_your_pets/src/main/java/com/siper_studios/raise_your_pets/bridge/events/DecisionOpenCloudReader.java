@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
@@ -20,21 +19,20 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 
 /**
- * Scheduled reader for Metadata decisions (schemas {@code siper.decision.v1} / {@code aw.decision.v1}).
+ * Scheduled reader for Metadata decisions (schema {@code siper.decision.v1}).
  *
- * Two sources (property {@code aw.decisions.source}):
+ * Two sources (property {@code siper.decisions.source}):
  * <ul>
  *   <li>{@code metadata} (default) - {@code GET {metadata.base-url}/events/decisions/{speciesOrClass}}.
  *       <b>This Metadata endpoint must exist</b> (returns the decision JSON for the subject, 404 when none;
  *       optional {@code ?topic=} query narrows by topic). If Metadata has not shipped it yet, use opencloud.</li>
- *   <li>{@code opencloud} - Roblox Open Cloud DataStore REST, primary store {@code SiperDecisions}
- *       with fallback to legacy {@code AWDecisions}, key {@code decision_{topic}_{speciesOrClass}}
- *       (same pattern as Python opencloud/client.py).
+ *   <li>{@code opencloud} - Roblox Open Cloud DataStore REST, store {@code SiperDecisions},
+ *       key {@code decision_{topic}_{speciesOrClass}} (same pattern as Python opencloud/client.py).
  *       Needs env {@code ROBLOX_API_KEY} and {@code ROBLOX_UNIVERSE_ID}.</li>
  * </ul>
  *
- * Watched pairs come from {@code aw.decisions.watch} as {@code topic:subject,topic:subject}.
- * Disabled unless {@code aw.decisions.enabled=true}. Poll failures are logged and never thrown.
+ * Watched pairs come from {@code siper.decisions.watch} as {@code topic:subject,topic:subject}.
+ * Disabled unless {@code siper.decisions.enabled=true}. Poll failures are logged and never thrown.
  */
 @Component
 @EnableScheduling
@@ -43,9 +41,8 @@ public class DecisionOpenCloudReader {
 	private static final Logger log = LoggerFactory.getLogger(DecisionOpenCloudReader.class);
 	private static final String OPEN_CLOUD_BASE = "https://apis.roblox.com";
 	public static final String STORE_NAME = "SiperDecisions";
-	public static final String LEGACY_STORE_NAME = "AWDecisions";
 	public static final String KEY_PREFIX = "decision_";
-	private static final Set<String> VALID_SCHEMAS = Set.of("siper.decision.v1", "aw.decision.v1");
+	public static final String SCHEMA = "siper.decision.v1";
 
 	private final boolean enabled;
 	private final String source;
@@ -60,10 +57,10 @@ public class DecisionOpenCloudReader {
 
 	public DecisionOpenCloudReader(
 			WebClient.Builder builder,
-			@Value("${aw.decisions.enabled:false}") boolean enabled,
-			@Value("${aw.decisions.source:metadata}") String source,
-			@Value("${aw.decisions.watch:}") String watch,
-			@Value("${aw.decisions.timeout-ms:5000}") long timeoutMs,
+			@Value("${siper.decisions.enabled:false}") boolean enabled,
+			@Value("${siper.decisions.source:metadata}") String source,
+			@Value("${siper.decisions.watch:}") String watch,
+			@Value("${siper.decisions.timeout-ms:5000}") long timeoutMs,
 			@Value("${metadata.base-url:https://metadata-engine-prod.siperstudios.com}") String metadataBaseUrl,
 			@Value("${metadata.auth-token:}") String metadataToken,
 			@Value("${roblox.universe-id:}") String universeId,
@@ -123,7 +120,7 @@ public class DecisionOpenCloudReader {
 		return exp instanceof Number n && n.longValue() > 0 && System.currentTimeMillis() / 1000L >= n.longValue();
 	}
 
-	@Scheduled(fixedDelayString = "${aw.decisions.poll-ms:60000}", initialDelayString = "${aw.decisions.initial-delay-ms:10000}")
+	@Scheduled(fixedDelayString = "${siper.decisions.poll-ms:60000}", initialDelayString = "${siper.decisions.initial-delay-ms:10000}")
 	public void poll() {
 		if (!enabled) {
 			return;
@@ -157,13 +154,10 @@ public class DecisionOpenCloudReader {
 		Map<String, Object> value;
 		if ("opencloud".equals(source)) {
 			if (universeId == null || universeId.isBlank()) {
-				log.warn("aw.decisions.source=opencloud requires roblox.universe-id / ROBLOX_UNIVERSE_ID");
+				log.warn("siper.decisions.source=opencloud requires roblox.universe-id / ROBLOX_UNIVERSE_ID");
 				return;
 			}
 			value = fetchOpenCloudEntry(STORE_NAME, key);
-			if (value == null || value.isEmpty()) {
-				value = fetchOpenCloudEntry(LEGACY_STORE_NAME, key);
-			}
 		} else {
 			// Requires Metadata: GET /events/decisions/{speciesOrClass}?topic={topic}
 			value = metadataClient.get()
@@ -180,7 +174,7 @@ public class DecisionOpenCloudReader {
 			return;
 		}
 		Object schema = value.get("schema");
-		if (schema != null && !VALID_SCHEMAS.contains(schema)) {
+		if (schema != null && !SCHEMA.equals(schema)) {
 			return;
 		}
 		Map<String, Object> previous = decisions.get(key);

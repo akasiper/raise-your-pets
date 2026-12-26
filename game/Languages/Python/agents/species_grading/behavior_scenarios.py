@@ -3,7 +3,7 @@ Behavior Tree, Decision Tree, and 120-Scenario Behavioral Catalog for Raise Your
 
 Mirrors Metadata Service's Go catalog (`gosdk/service/scenarios.go`) and Java's
 `BehaviorDecisionTree.java` so events emitted asynchronously over Kafka,
-evaluated by Metadata, and written to Roblox Open Cloud (`AWDecisions` /
+evaluated by Metadata, and written to Roblox Open Cloud (`SiperDecisions` /
 `SpeciesWanted`) share one canonical behavioral vocabulary.
 
 Dual-axis PSA grading:

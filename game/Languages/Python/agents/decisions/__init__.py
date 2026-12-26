@@ -1,1 +1,1 @@
-"""AWDecisions helpers (aw.decision.v1) for ops tooling."""
+"""SiperDecisions helpers (siper.decision.v1) for ops tooling."""

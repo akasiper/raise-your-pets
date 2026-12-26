@@ -9,7 +9,7 @@ package com.siper_studios.raise_your_pets.shared;
  * - Main emits compact past-tense facts via HttpService to Metadata POST /events/ingest
  *   (see MetadataFactEmitter.ts / AWFactEmit bridge). Metadata fans out to Kafka, evaluates
  *   Behavior/Decision Trees + Redis memoization, and writes decisions to Open Cloud
- *   "AWDecisions"; Main and Python PSA grading consume them asynchronously later.
+ *   "SiperDecisions"; Main and Python PSA grading consume them asynchronously later.
  *
  * HOT PATH RULE: never call the emitter from a per-frame loop. Emit at meaningful
  * behavior-tree decision boundaries (player interaction, predation outcome, colony surge,
