@@ -40,7 +40,7 @@ public class FactProducerClient {
 
 	public FactProducerClient(
 			WebClient.Builder builder,
-			@Value("${metadata.base-url:https://metadata-engine.experiences.siperstudios.com}") String baseUrl,
+			@Value("${metadata.base-url:https://metadata-engine-prod.siperstudios.com}") String baseUrl,
 			@Value("${metadata.auth-token:}") String authToken,
 			@Value("${metadata.facts.enabled:false}") boolean enabled,
 			@Value("${metadata.facts.timeout-ms:3000}") long timeoutMs) {
