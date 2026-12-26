@@ -128,9 +128,8 @@ def load_config(env_key: Optional[str] = None) -> OpenCloudConfig:
         vault_id=_first_env("ROBLOX_VAULT_ID", "ROBLOX_SECRET_VAULT_ID"),
         secret_store_id=_first_env("ROBLOX_SECRET_STORE_ID", "ROBLOX_VAULT_ID"),
         discord_webhook_url=_first_env(
+            "PSA_BOT_WEBHOOK_URL",
             "PSA_BOT_DISCORD_WEBHOOK_URL",
-            "DISCORD_WEBHOOK_URL",
-            "DISCORD_WEBHOOK",
         ),
         alert_channel_id=_optional_int("ALERT_CHANNEL_ID"),
         allow_dry_run=dry in ("1", "true", "yes", "on"),

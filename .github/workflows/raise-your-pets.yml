@@ -87,17 +87,12 @@ jobs:
           ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
           RAISE_YOUR_PETS_GLOBAL_API_KEY: ${{ secrets.RAISE_YOUR_PETS_GLOBAL_API_KEY }}
           METADATA_AUTH_TOKEN: ${{ secrets.METADATA_AUTH_TOKEN }}
-          PSA_BOT_DISCORD_WEBHOOK_URL: ${{ secrets.PSA_BOT_DISCORD_WEBHOOK_URL }}
+          PSA_BOT_WEBHOOK_URL: ${{ secrets.PSA_BOT_WEBHOOK_URL }}
           RAISE_YOUR_PETS_ENV: raise_your_pets
           RAISE_YOUR_PETS_UNIVERSE_ID: ${{ vars.RAISE_YOUR_PETS_UNIVERSE_ID }}
           RAISE_YOUR_PETS_PLACE_ID: ${{ vars.RAISE_YOUR_PETS_PLACE_ID }}
           OPENCLOUD_ALLOW_DRY_RUN: "false"
-        run: |
-          if [ -z "${RAISE_YOUR_PETS_UNIVERSE_ID}" ]; then
-            echo "RAISE_YOUR_PETS_UNIVERSE_ID is not set yet; skip live e2e until the place is published."
-            exit 0
-          fi
-          python game/Languages/Python/run_species_wanted_e2e.py --env raise_your_pets --top 5
+        run: python game/Languages/Python/run_species_wanted_e2e.py --env raise_your_pets --top 5
 
       - name: Upload species wanted report
         uses: actions/upload-artifact@v4
@@ -128,17 +123,12 @@ jobs:
         env:
           ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
           RAISE_YOUR_PETS_GLOBAL_API_KEY: ${{ secrets.RAISE_YOUR_PETS_GLOBAL_API_KEY }}
-          PSA_BOT_DISCORD_WEBHOOK_URL: ${{ secrets.PSA_BOT_DISCORD_WEBHOOK_URL }}
+          PSA_BOT_WEBHOOK_URL: ${{ secrets.PSA_BOT_WEBHOOK_URL }}
           RAISE_YOUR_PETS_ENV: raise_your_pets
           RAISE_YOUR_PETS_UNIVERSE_ID: ${{ vars.RAISE_YOUR_PETS_UNIVERSE_ID }}
           RAISE_YOUR_PETS_PLACE_ID: ${{ vars.RAISE_YOUR_PETS_PLACE_ID }}
           OPENCLOUD_ALLOW_DRY_RUN: "false"
-        run: |
-          if [ -z "${RAISE_YOUR_PETS_UNIVERSE_ID}" ]; then
-            echo "RAISE_YOUR_PETS_UNIVERSE_ID is not set yet; skip 6h Discord sync until the place is published."
-            exit 0
-          fi
-          python game/Languages/Python/run_species_wanted_e2e.py --env raise_your_pets --top 5 --rotate-status
+        run: python game/Languages/Python/run_species_wanted_e2e.py --env raise_your_pets --top 5 --rotate-status
 
   opencloud-bridge:
     name: Open Cloud universe probe
@@ -167,7 +157,7 @@ jobs:
           RAISE_YOUR_PETS_PLACE_ID: ${{ vars.RAISE_YOUR_PETS_PLACE_ID }}
           ROBLOX_VAULT_ID: ${{ secrets.ROBLOX_VAULT_ID }}
           ROBLOX_SECRET_STORE_ID: ${{ secrets.ROBLOX_SECRET_STORE_ID }}
-          PSA_BOT_DISCORD_WEBHOOK_URL: ${{ secrets.PSA_BOT_DISCORD_WEBHOOK_URL }}
+          PSA_BOT_WEBHOOK_URL: ${{ secrets.PSA_BOT_WEBHOOK_URL }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           ALERT_CHANNEL_ID: ${{ secrets.ALERT_CHANNEL_ID }}

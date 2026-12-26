@@ -39,7 +39,7 @@ Open `Raise Your Pets.rbxlx` (or the Rojo-built place) in Studio. Universe / pla
 **Credentials (do not hardcode):**
 - Place / universe IDs → GitHub **repository variables** (`vars.RAISE_YOUR_PETS_*`)
 - Open Cloud API key → GitHub **secret** `ANCIENT_WORLDS_GLOBAL_API_KEY` (legacy name kept) or `RAISE_YOUR_PETS_GLOBAL_API_KEY`
-- Species Most Wanted Discord → GitHub **secret** `PSA_BOT_DISCORD_WEBHOOK_URL`
+- Species Most Wanted Discord → GitHub **secret** `PSA_BOT_WEBHOOK_URL` (Raise Your Pets owns this channel; local/dev may still read `PSA_BOT_DISCORD_WEBHOOK_URL`)
 
 ### Persistence
 
@@ -53,5 +53,7 @@ Open `Raise Your Pets.rbxlx` (or the Rojo-built place) in Studio. Universe / pla
 cd game/Languages/Python
 python run_species_wanted_e2e.py --top 5
 ```
+
+Raise Your Pets posts PSA shifting, grading changes, and the Most Wanted board to the existing Discord channel. If Open Cloud universe IDs or the API key are not set yet, the e2e still posts Discord from synthetic grading and reports the missing secret/var names.
 
 Moonwave docs (optional): `npx moonwave dev`

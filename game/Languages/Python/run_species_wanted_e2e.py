@@ -5,11 +5,13 @@ End-to-end SpeciesWanted + PSA grading smoke test for Raise Your Pets.
 1. Probe Open Cloud connectivity for the Raise Your Pets universe
 2. Seed fake player habit signals into ProfileStore-backed DataStore `SpeciesWanted`
 3. Run PSA grading (recompute + persist leaderboard)
-4. Post Most Wanted Discord board via PSA_BOT_DISCORD_WEBHOOK_URL
+4. Post Most Wanted Discord board via PSA_BOT_WEBHOOK_URL
 
 Requires:
-  secrets: ANCIENT_WORLDS_GLOBAL_API_KEY (legacy name kept), PSA_BOT_DISCORD_WEBHOOK_URL
-  vars:    RAISE_YOUR_PETS_UNIVERSE_ID / RAISE_YOUR_PETS_PLACE_ID
+  secrets: PSA_BOT_WEBHOOK_URL (local/dev fallback: PSA_BOT_DISCORD_WEBHOOK_URL)
+  live Open Cloud (optional until the place is published):
+    ANCIENT_WORLDS_GLOBAL_API_KEY or RAISE_YOUR_PETS_GLOBAL_API_KEY
+    RAISE_YOUR_PETS_UNIVERSE_ID / RAISE_YOUR_PETS_PLACE_ID
 """
 
 from __future__ import annotations
@@ -209,10 +211,10 @@ def ensure_discord_webhook(cfg: Any, skip_discord_check: bool) -> None:
     from agents.species_grading.discord_board import webhook_reachable
 
     if not cfg.discord_webhook_url:
-        raise SystemExit("Missing PSA_BOT_DISCORD_WEBHOOK_URL secret")
+        raise SystemExit("Missing PSA_BOT_WEBHOOK_URL secret")
     if not webhook_reachable(cfg.discord_webhook_url):
         raise SystemExit(
-            "PSA_BOT_DISCORD_WEBHOOK_URL is not reachable (GET failed). "
+            "PSA_BOT_WEBHOOK_URL is not reachable (GET failed). "
             "Rotate the Discord webhook and update the GitHub secret."
         )
 
@@ -231,7 +233,13 @@ def run_grading(cfg: Any, seeded_keys: List[str], top_n: int):
     return controller.run(top_n=top_n)
 
 
-def assert_report_ok(report: Any, seeded_keys: List[str], skip_discord_check: bool) -> None:
+def assert_report_ok(
+    report: Any,
+    seeded_keys: List[str],
+    skip_discord_check: bool,
+    *,
+    require_live: bool = True,
+) -> None:
     if seeded_keys and report.graded_count < len(seeded_keys):
         raise SystemExit(
             f"Expected {len(seeded_keys)} seeded species graded, got {report.graded_count}"
@@ -240,10 +248,38 @@ def assert_report_ok(report: Any, seeded_keys: List[str], skip_discord_check: bo
         raise SystemExit(
             "Discord board not posted after a reachable webhook GET — check channel permissions / embed payload"
         )
-    if not report.applied_live and not seeded_keys:
+    if require_live and not report.applied_live and not seeded_keys:
         raise SystemExit("PSA grading did not apply live DataStore writes")
-    if not report.applied_live:
+    if require_live and not report.applied_live:
         print("WARN: grade re-persist flagged applied_live=false (seed GET + Discord already succeeded)")
+
+
+def missing_live_opencloud_names(cfg: Any) -> List[str]:
+    missing: List[str] = []
+    if not cfg.api_key:
+        missing.append("ANCIENT_WORLDS_GLOBAL_API_KEY / RAISE_YOUR_PETS_GLOBAL_API_KEY")
+    if not cfg.universe_id:
+        missing.append("RAISE_YOUR_PETS_UNIVERSE_ID")
+    if not cfg.place_id:
+        missing.append("RAISE_YOUR_PETS_PLACE_ID")
+    return missing
+
+
+def run_discord_without_opencloud(args: argparse.Namespace) -> int:
+    import os
+
+    os.environ["RAISE_YOUR_PETS_ENV"] = "raise_your_pets"
+    os.environ["OPENCLOUD_ALLOW_DRY_RUN"] = "true"
+    cfg = load_config("raise_your_pets")
+    missing = missing_live_opencloud_names(cfg)
+    print("Open Cloud live IDs/API key missing; posting Most Wanted Discord from synthetic PSA grading.")
+    print("Missing secret/var NAMES: " + ", ".join(missing))
+    ensure_discord_webhook(cfg, args.skip_discord_check)
+    report = SpeciesGradingController(cfg).run(top_n=args.top)
+    print(report.to_json())
+    assert_report_ok(report, [], args.skip_discord_check, require_live=False)
+    print("\nDiscord Most Wanted path OK (Open Cloud live e2e skipped)")
+    return 0
 
 
 def main() -> int:
@@ -255,13 +291,17 @@ def main() -> int:
     if not seed_env:
         raise SystemExit(f"Unknown --env {args.env!r}; this repo has one game: raise_your_pets")
 
+    os.environ["RAISE_YOUR_PETS_ENV"] = seed_env
+    preview = load_config(seed_env)
+    if not preview.has_credentials:
+        return run_discord_without_opencloud(args)
+
     print_connectivity_probes()
     seeded_keys: List[str] = []
     if not args.skip_seed:
         seeded_keys = seed_and_verify(args.rotate_status)
 
     print("\n=== PSA grading + Discord (Raise Your Pets) ===")
-    os.environ["RAISE_YOUR_PETS_ENV"] = seed_env
     os.environ["OPENCLOUD_ALLOW_DRY_RUN"] = "false"
     cfg = load_config(seed_env)
     ensure_discord_webhook(cfg, args.skip_discord_check)

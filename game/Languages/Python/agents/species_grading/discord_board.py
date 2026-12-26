@@ -204,6 +204,7 @@ def _request_json(method: str, url: str, payload: Dict[str, Any]) -> Optional[Di
     try:
         with urllib.request.urlopen(req, timeout=20) as response:
             raw = response.read().decode("utf-8")
+            logger.info("Discord %s succeeded HTTP %s", method, response.status)
             if not raw:
                 return {}
             return json.loads(raw)
@@ -228,7 +229,10 @@ def webhook_reachable(webhook_url: str) -> bool:
     )
     try:
         with urllib.request.urlopen(req, timeout=15) as response:
-            return 200 <= response.status < 300
+            ok = 200 <= response.status < 300
+            if ok:
+                logger.info("Discord GET succeeded HTTP %s", response.status)
+            return ok
     except Exception as exc:
         logger.warning("Discord webhook GET failed: %s", exc)
         return False
