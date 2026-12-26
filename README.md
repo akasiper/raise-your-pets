@@ -34,11 +34,11 @@ cd game/output
 rojo build default.project.json -o "Raise Your Pets.rbxlx"
 ```
 
-Open `Raise Your Pets.rbxlx` (or the Rojo-built place) in Studio. Universe / place IDs are extracted later and stored as GitHub repository variables `RAISE_YOUR_PETS_UNIVERSE_ID` / `RAISE_YOUR_PETS_PLACE_ID`.
+Open `Raise Your Pets.rbxlx` (or the Rojo-built place) in Studio. Universe / place IDs are extracted later and stored as GitHub repository variables `GAME_UNIVERSE_ID_1` / `GAME_PLACE_ID_1`.
 
 **Credentials (do not hardcode):**
-- Place / universe IDs → GitHub **repository variables** (`vars.RAISE_YOUR_PETS_*`)
-- Open Cloud API key → GitHub **secret** `ANCIENT_WORLDS_GLOBAL_API_KEY` (legacy name kept) or `RAISE_YOUR_PETS_GLOBAL_API_KEY`
+- Place / universe IDs → GitHub **repository variables** `GAME_UNIVERSE_ID_1` / `GAME_PLACE_ID_1` (fallbacks: `RAISE_YOUR_PETS_UNIVERSE_ID` / `RAISE_YOUR_PETS_PLACE_ID`)
+- Open Cloud API key → GitHub **secret** `GLOBAL_API_KEY` (fallbacks: `ANCIENT_WORLDS_GLOBAL_API_KEY`, `RAISE_YOUR_PETS_GLOBAL_API_KEY`, `ROBLOX_API_KEY`)
 - Species Most Wanted Discord → GitHub **secret** `PSA_BOT_WEBHOOK_URL` (Raise Your Pets owns this channel; local/dev may still read `PSA_BOT_DISCORD_WEBHOOK_URL`)
 
 ### Persistence

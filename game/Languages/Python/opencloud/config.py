@@ -2,8 +2,10 @@
 Load Open Cloud IDs and API keys from the environment.
 
 GitHub Actions injects:
-  - secrets.ANCIENT_WORLDS_GLOBAL_API_KEY (legacy name kept) or RAISE_YOUR_PETS_GLOBAL_API_KEY
-  - vars.RAISE_YOUR_PETS_UNIVERSE_ID / RAISE_YOUR_PETS_PLACE_ID
+  - secrets.GLOBAL_API_KEY (preferred; fallbacks ANCIENT_WORLDS_GLOBAL_API_KEY,
+    RAISE_YOUR_PETS_GLOBAL_API_KEY, ROBLOX_API_KEY)
+  - vars.GAME_UNIVERSE_ID_1 / GAME_PLACE_ID_1 (preferred; fallbacks
+    RAISE_YOUR_PETS_UNIVERSE_ID / RAISE_YOUR_PETS_PLACE_ID)
 
 Never hardcode numeric IDs. Local runs can use the same names via `.env`.
 """
@@ -19,7 +21,8 @@ from .env_ids import (
     ACTIVE_ENV_VAR,
     API_KEY_ENV,
     API_KEY_ENV_ALIASES,
-    ENV_ID_VARS,
+    PLACE_ID_ENV_ALIASES,
+    UNIVERSE_ID_ENV_ALIASES,
     normalize_env,
     universe_place_var_names,
 )
@@ -71,20 +74,8 @@ def resolve_active_env() -> Optional[str]:
 def resolve_universe_place(env_key: Optional[str] = None) -> Tuple[Optional[int], Optional[int], Optional[str]]:
     key = env_key or resolve_active_env() or "raise_your_pets"
     u_name, p_name = universe_place_var_names(key)
-    universe_id = _optional_int(
-        u_name,
-        "RAISE_YOUR_PETS_UNIVERSE_ID",
-        "ROBLOX_UNIVERSE_ID",
-        "ANCIENT_WORLDS_PROD_UNIVERSE_ID",
-        "ANCIENT_WORLDS_CLOSED_DEV_UNIVERSE_ID",
-    )
-    place_id = _optional_int(
-        p_name,
-        "RAISE_YOUR_PETS_PLACE_ID",
-        "ROBLOX_PLACE_ID",
-        "ANCIENT_WORLDS_PROD_PLACE_ID",
-        "ANCIENT_WORLDS_CLOSED_DEV_PLACE_ID",
-    )
+    universe_id = _optional_int(u_name, *UNIVERSE_ID_ENV_ALIASES)
+    place_id = _optional_int(p_name, *PLACE_ID_ENV_ALIASES)
     return universe_id, place_id, key
 
 
@@ -109,7 +100,7 @@ class OpenCloudConfig:
         if not self.api_key:
             missing.append(API_KEY_ENV)
         if not self.universe_id:
-            missing.append("RAISE_YOUR_PETS_UNIVERSE_ID")
+            missing.append("GAME_UNIVERSE_ID_1")
         if missing:
             raise RuntimeError(
                 "Open Cloud live mode needs GitHub secret/vars (or matching env names): "

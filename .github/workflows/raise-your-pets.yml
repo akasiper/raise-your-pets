@@ -84,11 +84,15 @@ jobs:
 
       - name: Seed SpeciesWanted, grade species, post Discord
         env:
+          GLOBAL_API_KEY: ${{ secrets.GLOBAL_API_KEY }}
           ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
           RAISE_YOUR_PETS_GLOBAL_API_KEY: ${{ secrets.RAISE_YOUR_PETS_GLOBAL_API_KEY }}
+          ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
           METADATA_AUTH_TOKEN: ${{ secrets.METADATA_AUTH_TOKEN }}
           PSA_BOT_WEBHOOK_URL: ${{ secrets.PSA_BOT_WEBHOOK_URL }}
           RAISE_YOUR_PETS_ENV: raise_your_pets
+          GAME_UNIVERSE_ID_1: ${{ vars.GAME_UNIVERSE_ID_1 }}
+          GAME_PLACE_ID_1: ${{ vars.GAME_PLACE_ID_1 }}
           RAISE_YOUR_PETS_UNIVERSE_ID: ${{ vars.RAISE_YOUR_PETS_UNIVERSE_ID }}
           RAISE_YOUR_PETS_PLACE_ID: ${{ vars.RAISE_YOUR_PETS_PLACE_ID }}
           OPENCLOUD_ALLOW_DRY_RUN: "false"
@@ -121,10 +125,14 @@ jobs:
 
       - name: Rotate seed statuses + Discord board
         env:
+          GLOBAL_API_KEY: ${{ secrets.GLOBAL_API_KEY }}
           ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
           RAISE_YOUR_PETS_GLOBAL_API_KEY: ${{ secrets.RAISE_YOUR_PETS_GLOBAL_API_KEY }}
+          ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
           PSA_BOT_WEBHOOK_URL: ${{ secrets.PSA_BOT_WEBHOOK_URL }}
           RAISE_YOUR_PETS_ENV: raise_your_pets
+          GAME_UNIVERSE_ID_1: ${{ vars.GAME_UNIVERSE_ID_1 }}
+          GAME_PLACE_ID_1: ${{ vars.GAME_PLACE_ID_1 }}
           RAISE_YOUR_PETS_UNIVERSE_ID: ${{ vars.RAISE_YOUR_PETS_UNIVERSE_ID }}
           RAISE_YOUR_PETS_PLACE_ID: ${{ vars.RAISE_YOUR_PETS_PLACE_ID }}
           OPENCLOUD_ALLOW_DRY_RUN: "false"
@@ -149,10 +157,14 @@ jobs:
 
       - name: Stream GitHub secrets into Open Cloud env and probe
         env:
+          GLOBAL_API_KEY: ${{ secrets.GLOBAL_API_KEY }}
           ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
           RAISE_YOUR_PETS_GLOBAL_API_KEY: ${{ secrets.RAISE_YOUR_PETS_GLOBAL_API_KEY }}
+          ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
           METADATA_AUTH_TOKEN: ${{ secrets.METADATA_AUTH_TOKEN }}
           RAISE_YOUR_PETS_ENV: raise_your_pets
+          GAME_UNIVERSE_ID_1: ${{ vars.GAME_UNIVERSE_ID_1 }}
+          GAME_PLACE_ID_1: ${{ vars.GAME_PLACE_ID_1 }}
           RAISE_YOUR_PETS_UNIVERSE_ID: ${{ vars.RAISE_YOUR_PETS_UNIVERSE_ID }}
           RAISE_YOUR_PETS_PLACE_ID: ${{ vars.RAISE_YOUR_PETS_PLACE_ID }}
           ROBLOX_VAULT_ID: ${{ secrets.ROBLOX_VAULT_ID }}
@@ -239,25 +251,31 @@ jobs:
         continue-on-error: true
         working-directory: game/output
         env:
-          ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
+          GLOBAL_API_KEY: ${{ secrets.GLOBAL_API_KEY }}
           ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
+          RAISE_YOUR_PETS_GLOBAL_API_KEY: ${{ secrets.RAISE_YOUR_PETS_GLOBAL_API_KEY }}
+          ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
+          GAME_UNIVERSE_ID_1: ${{ vars.GAME_UNIVERSE_ID_1 }}
+          GAME_PLACE_ID_1: ${{ vars.GAME_PLACE_ID_1 }}
           RAISE_YOUR_PETS_UNIVERSE_ID: ${{ vars.RAISE_YOUR_PETS_UNIVERSE_ID }}
           RAISE_YOUR_PETS_PLACE_ID: ${{ vars.RAISE_YOUR_PETS_PLACE_ID }}
         run: |
           set -euo pipefail
-          API_KEY="${ROBLOX_API_KEY:-${ANCIENT_WORLDS_GLOBAL_API_KEY:-}}"
+          API_KEY="${GLOBAL_API_KEY:-${ANCIENT_WORLDS_GLOBAL_API_KEY:-${RAISE_YOUR_PETS_GLOBAL_API_KEY:-${ROBLOX_API_KEY:-}}}}"
+          UNIVERSE_ID="${GAME_UNIVERSE_ID_1:-${RAISE_YOUR_PETS_UNIVERSE_ID:-}}"
+          PLACE_ID="${GAME_PLACE_ID_1:-${RAISE_YOUR_PETS_PLACE_ID:-}}"
           if [ -z "${API_KEY}" ]; then
-            echo "Set ROBLOX_API_KEY (preferred) or ANCIENT_WORLDS_GLOBAL_API_KEY with universe place write scope" >&2
+            echo "Set GLOBAL_API_KEY (preferred) or fallback ANCIENT_WORLDS_GLOBAL_API_KEY / RAISE_YOUR_PETS_GLOBAL_API_KEY / ROBLOX_API_KEY with universe place write scope" >&2
             exit 1
           fi
-          if [ -z "${RAISE_YOUR_PETS_UNIVERSE_ID}" ] || [ -z "${RAISE_YOUR_PETS_PLACE_ID}" ]; then
-            echo "Set repository variables RAISE_YOUR_PETS_UNIVERSE_ID and RAISE_YOUR_PETS_PLACE_ID" >&2
+          if [ -z "${UNIVERSE_ID}" ] || [ -z "${PLACE_ID}" ]; then
+            echo "Set repository variables GAME_UNIVERSE_ID_1 and GAME_PLACE_ID_1 (fallbacks RAISE_YOUR_PETS_UNIVERSE_ID / RAISE_YOUR_PETS_PLACE_ID)" >&2
             exit 1
           fi
           rojo upload default.project.json \
             --api_key "${API_KEY}" \
-            --universe_id "${RAISE_YOUR_PETS_UNIVERSE_ID}" \
-            --asset_id "${RAISE_YOUR_PETS_PLACE_ID}"
+            --universe_id "${UNIVERSE_ID}" \
+            --asset_id "${PLACE_ID}"
 
   notify-success:
     needs: [lint, style, species-wanted-e2e, opencloud-bridge, deploy-roblox]
