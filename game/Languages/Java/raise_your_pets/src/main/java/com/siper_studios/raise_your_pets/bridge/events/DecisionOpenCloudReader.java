@@ -60,7 +60,7 @@ public class DecisionOpenCloudReader {
 			@Value("${aw.decisions.source:metadata}") String source,
 			@Value("${aw.decisions.watch:}") String watch,
 			@Value("${aw.decisions.timeout-ms:5000}") long timeoutMs,
-			@Value("${metadata.base-url:https://metadata-engine.experiences.siperstudios.com}") String metadataBaseUrl,
+			@Value("${metadata.base-url:https://metadata-engine-prod.siperstudios.com}") String metadataBaseUrl,
 			@Value("${metadata.auth-token:}") String metadataToken,
 			@Value("${roblox.universe-id:}") String universeId,
 			@Value("${roblox.api-key:}") String apiKey) {
