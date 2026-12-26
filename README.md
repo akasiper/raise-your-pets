@@ -1,6 +1,6 @@
 # Raise Your Pets
 
-Version: 0.1.1
+Version: 0.1.2
 
 Source of truth: [`VERSION`](VERSION).
 
