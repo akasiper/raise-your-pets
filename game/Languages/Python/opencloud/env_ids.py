@@ -5,8 +5,7 @@ Place / universe IDs come from GitHub **repository variables** (`vars.*`).
 Preferred names are `GAME_UNIVERSE_ID_1` / `GAME_PLACE_ID_1`, with fallbacks to
 `RAISE_YOUR_PETS_UNIVERSE_ID` / `RAISE_YOUR_PETS_PLACE_ID`.
 The Open Cloud API key uses GitHub **secret** `GLOBAL_API_KEY`. Fallbacks remain
-for `ANCIENT_WORLDS_GLOBAL_API_KEY`, `RAISE_YOUR_PETS_GLOBAL_API_KEY`, and
-`ROBLOX_API_KEY` if those env vars exist.
+for `RAISE_YOUR_PETS_GLOBAL_API_KEY` and `ROBLOX_API_KEY` if those env vars exist.
 
 Do not hardcode numeric IDs in source. Resolve from environment only.
 """
@@ -27,15 +26,11 @@ UNIVERSE_ID_ENV_ALIASES = (
     "GAME_UNIVERSE_ID_1",
     "RAISE_YOUR_PETS_UNIVERSE_ID",
     "ROBLOX_UNIVERSE_ID",
-    "ANCIENT_WORLDS_PROD_UNIVERSE_ID",
-    "ANCIENT_WORLDS_CLOSED_DEV_UNIVERSE_ID",
 )
 PLACE_ID_ENV_ALIASES = (
     "GAME_PLACE_ID_1",
     "RAISE_YOUR_PETS_PLACE_ID",
     "ROBLOX_PLACE_ID",
-    "ANCIENT_WORLDS_PROD_PLACE_ID",
-    "ANCIENT_WORLDS_CLOSED_DEV_PLACE_ID",
 )
 
 ENV_LABELS: Dict[str, str] = {
@@ -45,7 +40,6 @@ ENV_LABELS: Dict[str, str] = {
 API_KEY_ENV = "GLOBAL_API_KEY"
 API_KEY_ENV_ALIASES = (
     "GLOBAL_API_KEY",
-    "ANCIENT_WORLDS_GLOBAL_API_KEY",
     "RAISE_YOUR_PETS_GLOBAL_API_KEY",
     "ROBLOX_API_KEY",
 )
