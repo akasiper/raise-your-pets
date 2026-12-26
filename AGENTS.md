@@ -17,6 +17,7 @@ Lens renderer, flight, and LENS playground rendering stay out of this repo unles
 - Permanent storage is ProfileStore (`ServerStorage/Modules/ProfileStore`).
 - Cache is MemoryStoreService (`ServerStorage/Modules/MemoryCache`).
 - Keep Discord / OpenCloud / Metadata event flow: facts → Metadata `/events/ingest`; decisions ← Open Cloud `AWDecisions`; PSA grading reads `SpeciesWanted`.
+- Raise Your Pets owns Most Wanted / PSA Discord posting. GitHub Actions uses secret `PSA_BOT_WEBHOOK_URL`. Experiences Playground must not post those events.
 
 ## Hosts and EPI
 

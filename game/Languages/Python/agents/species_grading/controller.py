@@ -14,7 +14,8 @@ dynamic dual-axis PSA ratings, persists the leaderboard, and posts Discord embed
   scenarios (survival kill-to-eat = neutral, uneaten sport kills = malevolent,
   allowing player petting = peaceful, retaliating/attacking players = harmful).
 
-Discord setup: create channel -> create webhook -> set PSA_BOT_DISCORD_WEBHOOK_URL.
+Discord setup: create channel -> create webhook -> set PSA_BOT_WEBHOOK_URL.
+Local/dev may still read PSA_BOT_DISCORD_WEBHOOK_URL. Raise Your Pets owns this Discord path.
 No second webhook required. No Discord bot token required for this path.
 """
 
@@ -308,9 +309,9 @@ def _from_entry(species_id: str, raw: Any, decision: Optional[dict] = None) -> S
 
 def _resolve_webhook(config: OpenCloudConfig) -> Optional[str]:
     return (
-        os.getenv("PSA_BOT_DISCORD_WEBHOOK_URL")
+        os.getenv("PSA_BOT_WEBHOOK_URL")
+        or os.getenv("PSA_BOT_DISCORD_WEBHOOK_URL")
         or config.discord_webhook_url
-        or os.getenv("DISCORD_WEBHOOK_URL")
     )
 
 
@@ -460,7 +461,7 @@ class SpeciesGradingController:
         url = _resolve_webhook(self.config)
         if not url:
             report.notes.append(
-                "No PSA_BOT_DISCORD_WEBHOOK_URL set — create one channel webhook and add that secret to kick this off"
+                "No PSA_BOT_WEBHOOK_URL set — create one channel webhook and add that secret to kick this off"
             )
             report.discord_posted = False
             return

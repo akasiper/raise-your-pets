@@ -1,4 +1,4 @@
-package ancient.worlds.server;
+package com.siper_studios.raise_your_pets.server;
 
 public class JavaGameBootstrap {
 	public static final String LANGUAGE = "java";

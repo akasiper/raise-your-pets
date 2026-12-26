@@ -10,7 +10,7 @@ Roblox Open Cloud is driven from Python (`rblx-open-cloud`) and GitHub Actions.
 | `ANCIENT_WORLDS_GLOBAL_API_KEY` | Open Cloud API key (legacy name kept) |
 | `RAISE_YOUR_PETS_GLOBAL_API_KEY` | Optional new API key name |
 | `ROBLOX_API_KEY` | Place publish |
-| `PSA_BOT_DISCORD_WEBHOOK_URL` | Most Wanted Discord webhook |
+| `PSA_BOT_WEBHOOK_URL` | Most Wanted Discord webhook (local/dev fallback: `PSA_BOT_DISCORD_WEBHOOK_URL`) |
 
 ## Repository variables
 
