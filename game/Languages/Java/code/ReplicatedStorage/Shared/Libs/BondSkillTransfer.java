@@ -1,4 +1,4 @@
-package ancient.worlds.shared;
+package com.siper_studios.raise_your_pets.shared;
 
 /**
  * After a Lite-crystal bond, imprint a species innate skill onto a progression layer:

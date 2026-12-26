@@ -1,4 +1,4 @@
-package ancient.worlds.shared;
+package com.siper_studios.raise_your_pets.shared;
 
 /**
  * Internal Lite crystal — primary usability item (Fortnite pickaxe equivalent).

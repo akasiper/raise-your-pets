@@ -1,4 +1,4 @@
-package ancient.worlds.shared;
+package com.siper_studios.raise_your_pets.shared;
 
 /**
  * Free-play breeding / mutation investment & colony power-in-numbers on a planet.
