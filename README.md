@@ -38,7 +38,7 @@ Open `Raise Your Pets.rbxlx` (or the Rojo-built place) in Studio. Universe / pla
 
 **Credentials (do not hardcode):**
 - Place / universe IDs → GitHub **repository variables** `GAME_UNIVERSE_ID_1` / `GAME_PLACE_ID_1` (fallbacks: `RAISE_YOUR_PETS_UNIVERSE_ID` / `RAISE_YOUR_PETS_PLACE_ID`)
-- Open Cloud API key → GitHub **secret** `GLOBAL_API_KEY` (fallbacks: `ANCIENT_WORLDS_GLOBAL_API_KEY`, `RAISE_YOUR_PETS_GLOBAL_API_KEY`, `ROBLOX_API_KEY`)
+- Open Cloud API key → GitHub **secret** `GLOBAL_API_KEY` (fallbacks: `RAISE_YOUR_PETS_GLOBAL_API_KEY`, `ROBLOX_API_KEY`)
 - Species Most Wanted Discord → GitHub **secret** `PSA_BOT_WEBHOOK_URL` (Raise Your Pets owns this channel; local/dev may still read `PSA_BOT_DISCORD_WEBHOOK_URL`)
 
 ### Persistence

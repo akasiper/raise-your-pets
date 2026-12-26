@@ -85,7 +85,6 @@ jobs:
       - name: Seed SpeciesWanted, grade species, post Discord
         env:
           GLOBAL_API_KEY: ${{ secrets.GLOBAL_API_KEY }}
-          ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
           RAISE_YOUR_PETS_GLOBAL_API_KEY: ${{ secrets.RAISE_YOUR_PETS_GLOBAL_API_KEY }}
           ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
           METADATA_AUTH_TOKEN: ${{ secrets.METADATA_AUTH_TOKEN }}
@@ -126,7 +125,6 @@ jobs:
       - name: Rotate seed statuses + Discord board
         env:
           GLOBAL_API_KEY: ${{ secrets.GLOBAL_API_KEY }}
-          ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
           RAISE_YOUR_PETS_GLOBAL_API_KEY: ${{ secrets.RAISE_YOUR_PETS_GLOBAL_API_KEY }}
           ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
           PSA_BOT_WEBHOOK_URL: ${{ secrets.PSA_BOT_WEBHOOK_URL }}
@@ -158,7 +156,6 @@ jobs:
       - name: Stream GitHub secrets into Open Cloud env and probe
         env:
           GLOBAL_API_KEY: ${{ secrets.GLOBAL_API_KEY }}
-          ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
           RAISE_YOUR_PETS_GLOBAL_API_KEY: ${{ secrets.RAISE_YOUR_PETS_GLOBAL_API_KEY }}
           ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
           METADATA_AUTH_TOKEN: ${{ secrets.METADATA_AUTH_TOKEN }}
@@ -252,7 +249,6 @@ jobs:
         working-directory: game/output
         env:
           GLOBAL_API_KEY: ${{ secrets.GLOBAL_API_KEY }}
-          ANCIENT_WORLDS_GLOBAL_API_KEY: ${{ secrets.ANCIENT_WORLDS_GLOBAL_API_KEY }}
           RAISE_YOUR_PETS_GLOBAL_API_KEY: ${{ secrets.RAISE_YOUR_PETS_GLOBAL_API_KEY }}
           ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
           GAME_UNIVERSE_ID_1: ${{ vars.GAME_UNIVERSE_ID_1 }}
@@ -261,11 +257,11 @@ jobs:
           RAISE_YOUR_PETS_PLACE_ID: ${{ vars.RAISE_YOUR_PETS_PLACE_ID }}
         run: |
           set -euo pipefail
-          API_KEY="${GLOBAL_API_KEY:-${ANCIENT_WORLDS_GLOBAL_API_KEY:-${RAISE_YOUR_PETS_GLOBAL_API_KEY:-${ROBLOX_API_KEY:-}}}}"
+          API_KEY="${GLOBAL_API_KEY:-${RAISE_YOUR_PETS_GLOBAL_API_KEY:-${ROBLOX_API_KEY:-}}}"
           UNIVERSE_ID="${GAME_UNIVERSE_ID_1:-${RAISE_YOUR_PETS_UNIVERSE_ID:-}}"
           PLACE_ID="${GAME_PLACE_ID_1:-${RAISE_YOUR_PETS_PLACE_ID:-}}"
           if [ -z "${API_KEY}" ]; then
-            echo "Set GLOBAL_API_KEY (preferred) or fallback ANCIENT_WORLDS_GLOBAL_API_KEY / RAISE_YOUR_PETS_GLOBAL_API_KEY / ROBLOX_API_KEY with universe place write scope" >&2
+            echo "Set GLOBAL_API_KEY (preferred) or fallback RAISE_YOUR_PETS_GLOBAL_API_KEY / ROBLOX_API_KEY with universe place write scope" >&2
             exit 1
           fi
           if [ -z "${UNIVERSE_ID}" ] || [ -z "${PLACE_ID}" ]; then

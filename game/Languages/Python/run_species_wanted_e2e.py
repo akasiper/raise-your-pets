@@ -10,8 +10,7 @@ End-to-end SpeciesWanted + PSA grading smoke test for Raise Your Pets.
 Requires:
   secrets: PSA_BOT_WEBHOOK_URL (local/dev fallback: PSA_BOT_DISCORD_WEBHOOK_URL)
   live Open Cloud (optional until the place is published):
-    GLOBAL_API_KEY (fallbacks: ANCIENT_WORLDS_GLOBAL_API_KEY,
-    RAISE_YOUR_PETS_GLOBAL_API_KEY, ROBLOX_API_KEY)
+    GLOBAL_API_KEY (fallbacks: RAISE_YOUR_PETS_GLOBAL_API_KEY, ROBLOX_API_KEY)
     GAME_UNIVERSE_ID_1 / GAME_PLACE_ID_1
     (fallbacks: RAISE_YOUR_PETS_UNIVERSE_ID / RAISE_YOUR_PETS_PLACE_ID)
 """

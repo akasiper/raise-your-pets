@@ -2,8 +2,8 @@
 Load Open Cloud IDs and API keys from the environment.
 
 GitHub Actions injects:
-  - secrets.GLOBAL_API_KEY (preferred; fallbacks ANCIENT_WORLDS_GLOBAL_API_KEY,
-    RAISE_YOUR_PETS_GLOBAL_API_KEY, ROBLOX_API_KEY)
+  - secrets.GLOBAL_API_KEY (preferred; fallbacks RAISE_YOUR_PETS_GLOBAL_API_KEY,
+    ROBLOX_API_KEY)
   - vars.GAME_UNIVERSE_ID_1 / GAME_PLACE_ID_1 (preferred; fallbacks
     RAISE_YOUR_PETS_UNIVERSE_ID / RAISE_YOUR_PETS_PLACE_ID)
 
@@ -68,7 +68,7 @@ def _optional_int(*names: str) -> Optional[int]:
 
 
 def resolve_active_env() -> Optional[str]:
-    return normalize_env(_first_env(ACTIVE_ENV_VAR, "ANCIENT_WORLDS_ENV"))
+    return normalize_env(_first_env(ACTIVE_ENV_VAR, "SIPER_STUDIOS_ENV"))
 
 
 def resolve_universe_place(env_key: Optional[str] = None) -> Tuple[Optional[int], Optional[int], Optional[str]]:
