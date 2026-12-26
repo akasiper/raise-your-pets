@@ -21,8 +21,8 @@ Lens renderer, flight, and LENS playground rendering stay out of this repo unles
 
 ## Hosts and EPI
 
-- Metadata: `https://metadata-engine.experiences.siperstudios.com`
-- Lumina: `https://lumina-engine.experiences.siperstudios.com`
+- Metadata: `https://metadata-engine-prod.siperstudios.com`
+- Lumina: `https://lumina-engine-prod.siperstudios.com`
 - EPI constant `EPI_SIPER_STUDIOS_RYP_1` wire value `raise-your-pets`.
 
 ## Version

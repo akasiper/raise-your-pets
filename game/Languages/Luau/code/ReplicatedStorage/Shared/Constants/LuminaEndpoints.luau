@@ -1,7 +1,7 @@
 --!strict
 -- Public Lumina Engine host. Raise Your Pets may call Lumina for animal/world
 -- events; this repo does not ship the Lens renderer.
-local LUMINA_API_BASE = "https://lumina-engine.experiences.siperstudios.com"
+local LUMINA_API_BASE = "https://lumina-engine-prod.siperstudios.com"
 local LUMINA_WEB_BASE = LUMINA_API_BASE
 local LUMINA_LOCAL_BASE = LUMINA_WEB_BASE
 
