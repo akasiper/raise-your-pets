@@ -86,7 +86,7 @@ return {
 --!strict
 -- Public Lumina Engine host. Raise Your Pets may call Lumina for animal/world
 -- events; this repo does not ship the Lens renderer.
-local LUMINA_API_BASE = "https://lumina-engine.experiences.siperstudios.com"
+local LUMINA_API_BASE = "https://lumina-engine-prod.siperstudios.com"
 local LUMINA_WEB_BASE = LUMINA_API_BASE
 local LUMINA_LOCAL_BASE = LUMINA_WEB_BASE
 
@@ -120,12 +120,12 @@ return table.freeze({
 
 --!strict
 -- Public Metadata Engine host. Never localhost.
-local METADATA_API_BASE = "https://metadata-engine.experiences.siperstudios.com"
+local METADATA_API_BASE = "https://metadata-engine-prod.siperstudios.com"
 local METADATA_LOCAL_BASE = METADATA_API_BASE
 
 local RAISE_YOUR_PETS_HOSTS = table.freeze({
-	metadata = "https://metadata-engine.experiences.siperstudios.com",
-	luminaEngine = "https://lumina-engine.experiences.siperstudios.com",
+	metadata = "https://metadata-engine-prod.siperstudios.com",
+	luminaEngine = "https://lumina-engine-prod.siperstudios.com",
 })
 
 local METADATA_PATHS = {

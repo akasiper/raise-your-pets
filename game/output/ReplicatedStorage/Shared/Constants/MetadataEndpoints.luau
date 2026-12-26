@@ -3,12 +3,12 @@
 
 --!strict
 -- Public Metadata Engine host. Never localhost.
-local METADATA_API_BASE = "https://metadata-engine.experiences.siperstudios.com"
+local METADATA_API_BASE = "https://metadata-engine-prod.siperstudios.com"
 local METADATA_LOCAL_BASE = METADATA_API_BASE
 
 local RAISE_YOUR_PETS_HOSTS = table.freeze({
-	metadata = "https://metadata-engine.experiences.siperstudios.com",
-	luminaEngine = "https://lumina-engine.experiences.siperstudios.com",
+	metadata = "https://metadata-engine-prod.siperstudios.com",
+	luminaEngine = "https://lumina-engine-prod.siperstudios.com",
 })
 
 local METADATA_PATHS = {
