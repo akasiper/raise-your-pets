@@ -3,7 +3,6 @@ name: raise-your-pets
 on:
   push:
     branches:
-      - main
       - master
       - develop
       - staging
@@ -12,7 +11,6 @@ on:
       - 'hotfix/*'
   pull_request:
     branches:
-      - main
       - master
       - develop
       - staging
@@ -214,11 +212,13 @@ jobs:
                   print("ok", name)
           PY
 
+  # Non-master preview deploys: develop -> siper-studios-closed-dev, staging -> siper-studios-open-test.
   deploy-roblox:
     name: Deploy Raise Your Pets place (${{ github.ref_name }})
     runs-on: ubuntu-latest
+    environment: ${{ github.ref == 'refs/heads/staging' && 'siper-studios-open-test' || 'siper-studios-closed-dev' }}
     needs: [lint, style]
-    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/staging') }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -273,10 +273,71 @@ jobs:
             --universe_id "${UNIVERSE_ID}" \
             --asset_id "${PLACE_ID}"
 
-  notify-success:
-    needs: [lint, style, species-wanted-e2e, opencloud-bridge, deploy-roblox]
+  # Strict master-only gate: publish binary .rbxl to Roblox Open Cloud + create GitHub Release.
+  publish-roblox:
+    name: Publish Raise Your Pets place (master -> prod)
     runs-on: ubuntu-latest
-    if: ${{ always() && github.event_name != 'schedule' && needs.lint.result == 'success' && needs.style.result == 'success' && needs.species-wanted-e2e.result == 'success' && needs.opencloud-bridge.result == 'success' && (needs.deploy-roblox.result == 'success' || needs.deploy-roblox.result == 'skipped') }}
+    environment: siper-studios-prod
+    permissions:
+      contents: write
+    needs: [lint, style, species-wanted-e2e, opencloud-bridge, species-grading-unit]
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Foreman (Rojo)
+        uses: Roblox/setup-foreman@v3
+        with:
+          version: "*"
+          token: ${{ secrets.GITHUB_TOKEN }}
+          allow-external-github-orgs: true
+
+      - name: Build binary place file (.rbxl)
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          (cd game/output && rojo build default.project.json -o ../../dist/RaiseYourPets.rbxl)
+          ls -lh dist/RaiseYourPets.rbxl
+
+      - name: Upload built place artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: roblox-place-master-prod
+          path: dist/RaiseYourPets.rbxl
+          if-no-files-found: error
+
+      - name: Publish place to Roblox Open Cloud (strict gate)
+        id: publish
+        env:
+          GAME_PUBLISH_API_KEY: ${{ secrets.GAME_PUBLISH_API_KEY }}
+          ROBLOX_PLACE_ID: ${{ vars.GAME_PLACE_ID_1 }}
+        run: bash scripts/publish-roblox.sh dist/RaiseYourPets.rbxl
+
+      - name: Create GitHub Release for published build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLISHED_VERSION: ${{ steps.publish.outputs.published_version }}
+        run: |
+          set -euo pipefail
+          if [ -f VERSION ] && [ -s VERSION ]; then
+            BASE_TAG="v$(tr -d '[:space:]' < VERSION)-r${PUBLISHED_VERSION}"
+          else
+            BASE_TAG="release-master-${GITHUB_SHA:0:7}-r${PUBLISHED_VERSION}"
+          fi
+          TAG="${BASE_TAG}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1 || gh release view "${TAG}" >/dev/null 2>&1; then
+            TAG="${BASE_TAG}-${GITHUB_RUN_ID}"
+          fi
+          gh release create "${TAG}" dist/RaiseYourPets.rbxl \
+            --target "${GITHUB_SHA}" \
+            --title "Raise Your Pets ${TAG}" \
+            --notes "Automated master build published to Roblox Open Cloud (Place revision ${PUBLISHED_VERSION}). GitHub Release records the build artifact only; it does not change Roblox experience privacy."
+
+  notify-success:
+    needs: [lint, style, species-wanted-e2e, opencloud-bridge, species-grading-unit, deploy-roblox, publish-roblox]
+    runs-on: ubuntu-latest
+    if: ${{ always() && github.event_name != 'schedule' && needs.lint.result == 'success' && needs.style.result == 'success' && needs.species-wanted-e2e.result == 'success' && needs.opencloud-bridge.result == 'success' && needs.species-grading-unit.result == 'success' && (needs.deploy-roblox.result == 'success' || needs.deploy-roblox.result == 'skipped') && (needs.publish-roblox.result == 'success' || needs.publish-roblox.result == 'skipped') }}
     steps:
       - name: Success Notification
         uses: sarisia/actions-status-discord@v1
@@ -289,9 +350,9 @@ jobs:
           description: "Build completed successfully."
 
   notify-failure:
-    needs: [lint, style, species-wanted-e2e, opencloud-bridge, deploy-roblox]
+    needs: [lint, style, species-wanted-e2e, opencloud-bridge, species-grading-unit, deploy-roblox, publish-roblox]
     runs-on: ubuntu-latest
-    if: ${{ always() && github.event_name != 'schedule' && (needs.lint.result == 'failure' || needs.style.result == 'failure' || needs.species-wanted-e2e.result == 'failure' || needs.opencloud-bridge.result == 'failure' || needs.deploy-roblox.result == 'failure') }}
+    if: ${{ always() && github.event_name != 'schedule' && (needs.lint.result == 'failure' || needs.style.result == 'failure' || needs.species-wanted-e2e.result == 'failure' || needs.opencloud-bridge.result == 'failure' || needs.species-grading-unit.result == 'failure' || needs.deploy-roblox.result == 'failure' || needs.publish-roblox.result == 'failure') }}
     steps:
       - name: Failure Notification
         uses: sarisia/actions-status-discord@v1

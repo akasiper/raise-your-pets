@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
@@ -19,15 +20,16 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 
 /**
- * Scheduled reader for Metadata decisions (schema {@code aw.decision.v1}).
+ * Scheduled reader for Metadata decisions (schemas {@code siper.decision.v1} / {@code aw.decision.v1}).
  *
  * Two sources (property {@code aw.decisions.source}):
  * <ul>
  *   <li>{@code metadata} (default) - {@code GET {metadata.base-url}/events/decisions/{speciesOrClass}}.
  *       <b>This Metadata endpoint must exist</b> (returns the decision JSON for the subject, 404 when none;
  *       optional {@code ?topic=} query narrows by topic). If Metadata has not shipped it yet, use opencloud.</li>
- *   <li>{@code opencloud} - Roblox Open Cloud DataStore REST, store {@code AWDecisions}, key
- *       {@code decision_{topic}_{speciesOrClass}} (same pattern as Python opencloud/client.py).
+ *   <li>{@code opencloud} - Roblox Open Cloud DataStore REST, primary store {@code SiperDecisions}
+ *       with fallback to legacy {@code AWDecisions}, key {@code decision_{topic}_{speciesOrClass}}
+ *       (same pattern as Python opencloud/client.py).
  *       Needs env {@code ROBLOX_API_KEY} and {@code ROBLOX_UNIVERSE_ID}.</li>
  * </ul>
  *
@@ -40,8 +42,10 @@ public class DecisionOpenCloudReader {
 
 	private static final Logger log = LoggerFactory.getLogger(DecisionOpenCloudReader.class);
 	private static final String OPEN_CLOUD_BASE = "https://apis.roblox.com";
-	public static final String STORE_NAME = "AWDecisions";
+	public static final String STORE_NAME = "SiperDecisions";
+	public static final String LEGACY_STORE_NAME = "AWDecisions";
 	public static final String KEY_PREFIX = "decision_";
+	private static final Set<String> VALID_SCHEMAS = Set.of("siper.decision.v1", "aw.decision.v1");
 
 	private final boolean enabled;
 	private final String source;
@@ -134,6 +138,20 @@ public class DecisionOpenCloudReader {
 	}
 
 	@SuppressWarnings("unchecked")
+	private Map<String, Object> fetchOpenCloudEntry(String storeName, String key) {
+		return openCloudClient.get()
+				.uri("/datastores/v1/universes/{u}/standard-datastores/datastore/entries/entry?datastoreName={s}&entryKey={k}",
+						universeId, storeName, key)
+				.accept(MediaType.APPLICATION_JSON)
+				.retrieve()
+				.bodyToMono(Map.class)
+				.timeout(timeout)
+				.onErrorResume(e -> reactor.core.publisher.Mono.empty())
+				.map(m -> (Map<String, Object>) m)
+				.block(timeout.plusSeconds(1));
+	}
+
+	@SuppressWarnings("unchecked")
 	private void refresh(String topic, String subject) {
 		String key = keyFor(topic, subject);
 		Map<String, Object> value;
@@ -142,16 +160,10 @@ public class DecisionOpenCloudReader {
 				log.warn("aw.decisions.source=opencloud requires roblox.universe-id / ROBLOX_UNIVERSE_ID");
 				return;
 			}
-			value = openCloudClient.get()
-					.uri("/datastores/v1/universes/{u}/standard-datastores/datastore/entries/entry?datastoreName={s}&entryKey={k}",
-							universeId, STORE_NAME, key)
-					.accept(MediaType.APPLICATION_JSON)
-					.retrieve()
-					.bodyToMono(Map.class)
-					.timeout(timeout)
-					.onErrorResume(e -> reactor.core.publisher.Mono.empty())
-					.map(m -> (Map<String, Object>) m)
-					.block(timeout.plusSeconds(1));
+			value = fetchOpenCloudEntry(STORE_NAME, key);
+			if (value == null || value.isEmpty()) {
+				value = fetchOpenCloudEntry(LEGACY_STORE_NAME, key);
+			}
 		} else {
 			// Requires Metadata: GET /events/decisions/{speciesOrClass}?topic={topic}
 			value = metadataClient.get()
@@ -168,7 +180,7 @@ public class DecisionOpenCloudReader {
 			return;
 		}
 		Object schema = value.get("schema");
-		if (schema != null && !"aw.decision.v1".equals(schema)) {
+		if (schema != null && !VALID_SCHEMAS.contains(schema)) {
 			return;
 		}
 		Map<String, Object> previous = decisions.get(key);

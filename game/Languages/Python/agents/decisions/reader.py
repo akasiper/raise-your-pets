@@ -1,13 +1,14 @@
 """
-Ops CLI for the AWDecisions DataStore (schema aw.decision.v1).
+Ops CLI for the SiperDecisions DataStore (schemas siper.decision.v1 / legacy aw.decision.v1).
 
+Reads SiperDecisions first with fallback to legacy AWDecisions.
 Metadata is the normal writer; this mirrors its writeback shape so ops can
 inspect or inject a decision. Main reads the same keys via DecisionReader.luau.
 
   python -m agents.decisions.reader get species-pulse wolf
   python -m agents.decisions.reader set species-pulse wolf boost_spawn --ttl 3600 --param factor=1.5
 
-Needs ROBLOX_API_KEY + universe id env (see opencloud/config.py).
+Needs GLOBAL_API_KEY / ROBLOX_API_KEY + universe id env (see opencloud/config.py).
 """
 
 from __future__ import annotations
@@ -54,7 +55,9 @@ def _parse_params(items: list[str]) -> Dict[str, Any]:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Read/write AWDecisions (aw.decision.v1)")
+    parser = argparse.ArgumentParser(
+        description="Read/write SiperDecisions (fallback: AWDecisions; schemas siper.decision.v1 / aw.decision.v1)"
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     g = sub.add_parser("get")
@@ -67,7 +70,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     s.add_argument("decision")
     s.add_argument("--ttl", type=int, default=None, help="seconds until expiresAt")
     s.add_argument("--param", action="append", default=[], help="key=value (JSON value ok)")
-    s.add_argument("--publish", action="store_true", help="also publish MessagingService topic AWDecisions")
+    s.add_argument("--publish", action="store_true", help="also publish MessagingService topic SiperDecisions")
 
     args = parser.parse_args(argv)
     if args.cmd == "get":
