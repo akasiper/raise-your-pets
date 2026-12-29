@@ -9,4 +9,4 @@ Run:
   ./compile.ps1
   node backend/RunAutoCompiler.js
 
-This compiler parses real .java files. Empty Default.java stubs are skipped.
+This compiler parses real .java files. Empty .java files are skipped.
