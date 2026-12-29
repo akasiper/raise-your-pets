@@ -4,7 +4,18 @@
 
 This repo is one Roblox experience: **Raise Your Pets**. There is one Rojo project (`game/output/default.project.json`). Do not add closed/open/uat/prod splits unless tooling later requires it.
 
-Lens renderer, flight, and LENS playground rendering stay out of this repo unless a file is required by animal events.
+The Lens Renderer is installed but switched off (see below). Other Playground features stay out of this repo unless a file is required by animal events.
+
+## Lens Renderer
+
+An unchanged copy of the Experiences Playground's Lens Renderer: Lumina's planet, drawn full screen, with the player's movement predicted on their machine.
+
+- Switch: `ENABLED` in `ReplicatedStorage/Shared/Constants/LensConfig.luau`, `false` by default. While it is off, no lens code runs and nothing is sent to Lumina. While it is on, it takes over the screen and the controls. Do not turn it on for players before Lumina keeps a separate simulation world for every game server: today they share one, and two servers with different planets keep resetting each other's players.
+- Copied files: the list in `scripts/sync-lens-renderer.sh`. Never edit them here. Change them in the Playground, then run `bash scripts/sync-lens-renderer.sh <playground checkout> [ref]`, which also compiles. `--check` only reports differences. `scripts/lens-renderer.commit` names the copied Playground commit.
+- Owned by this game: `Constants/LensConfig`, `Constants/ExperienceHosts`, `Constants/Environment`, `Network/GamePackets`, `Partner/Epi`, `Services/LensRenderer.service.server` and `Controllers/LensRenderer.controller.client`. If an update makes a copied file use something new from one of these, add it there.
+- `LensStreamRelay` and `PlanetSeed` are disabled in the place by their `.meta.json` files in `game/output`; `LensRenderer.service.server` enables them when the switch is on. Keep those two files.
+- The wire layout must match Lumina's (`LensStream.SCHEMA_HASH`). When Lumina changes it, update this copy in the same release as the Playground.
+- Tests, with the standard `luau` CLI on PATH or in `$LUAU`: `python3 game/Languages/Luau/tests/lens/run.py`, `luau game/Languages/Luau/tests/lfc/run_lfc_decoder_tests.luau` and `bash scripts/check-lens-renderer-boundary.sh`.
 
 ## Compilers
 

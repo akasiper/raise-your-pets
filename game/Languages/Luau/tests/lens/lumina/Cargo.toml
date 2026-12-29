@@ -1,0 +1,14 @@
+# Test host: Luau with Lumina's real tick server and planet routes inside. Built by
+# `run.py --lumina <path>`, which fills LUMINA in and keeps the build outside the repository.
+[package]
+name = "lens-lumina-host"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+lumina-engine = { path = "LUMINA", features = ["native-host"] }
+mlua = { version = "0.10", features = ["luau-jit", "vendored"] }
+axum = "0.7"
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.4", features = ["util"] }
+serde_json = "1"
