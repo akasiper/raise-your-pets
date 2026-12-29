@@ -17,34 +17,13 @@ const LEGACY_CODE_MAP = {
 };
 
 const OUTPUT_TREE = [
-	"ReplicatedStorage/Assets",
 	"ReplicatedStorage/Events",
-	"ReplicatedStorage/Shared/Classes",
-	"ReplicatedStorage/Shared/Constants",
-	"ReplicatedStorage/Shared/Libs",
-	"ReplicatedStorage/Shared/Partner",
-	"ReplicatedStorage/Shared/Types",
-	"ReplicatedStorage/Utils/Classes",
-	"ReplicatedStorage/Utils/Constants",
-	"ReplicatedStorage/Utils/Libs",
-	"ReplicatedStorage/Utils/Types",
-	"ServerScriptService/Modules",
+	"ReplicatedStorage/Shared",
 	"ServerScriptService/Services",
-	"ServerScriptService/Systems",
-	"ServerStorage/Assets",
 	"ServerStorage/Modules",
-	"ServerStorage/Templates",
 	"StarterPlayer/StarterCharacterScripts",
 	"StarterPlayer/StarterPlayerScripts/Controllers",
-	"StarterPlayer/StarterPlayerScripts/Managers",
-	"StarterPlayer/StarterPlayerScripts/Systems",
-	"Workspace/Map",
-	"Workspace/Entities",
-	"Workspace/GUI/EditableImages",
-	"Workspace/GUI/React",
-	"Workspace/Terrain",
-	"Workspace/UI/EditableImages",
-	"Workspace/UI/React",
+	"Workspace/UI",
 ];
 
 function normalizeRel(relPath) {

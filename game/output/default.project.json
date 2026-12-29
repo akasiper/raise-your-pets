@@ -13,20 +13,8 @@
       "$properties": {
         "FilteringEnabled": true
       },
-      "Map": {
-        "$path": "Workspace/Map"
-      },
-      "Entities": {
-        "$path": "Workspace/Entities"
-      },
-      "GUI": {
-        "$path": "Workspace/GUI"
-      },
       "UI": {
         "$path": "Workspace/UI"
-      },
-      "Terrain": {
-        "$path": "Workspace/Terrain"
       },
       "Baseplate": {
         "$className": "Part",
