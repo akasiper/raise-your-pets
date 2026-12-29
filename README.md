@@ -26,15 +26,13 @@ bash game/Languages/compile-all.sh
 
 Java compiles to Luau. Luau is pass-through. Python is Open Cloud / Discord ops and does **not** compile into `game/output`.
 
-### Serve / build
+### Serve
 
 ```bash
 scripts/rojo-serve.sh
-cd game/output
-rojo build default.project.json -o "Raise Your Pets.rbxlx"
 ```
 
-Open `Raise Your Pets.rbxlx` (or the Rojo-built place) in Studio. Universe / place IDs are extracted later and stored as GitHub repository variables `GAME_UNIVERSE_ID_1` / `GAME_PLACE_ID_1`.
+Open the real Raise Your Pets experience in Studio and connect the Rojo plugin. Do not build local place files; only CI builds them. Universe / place IDs are extracted later and stored as GitHub repository variables `GAME_UNIVERSE_ID_1` / `GAME_PLACE_ID_1`.
 
 **Credentials (do not hardcode):**
 - Place / universe IDs → GitHub **repository variables** `GAME_UNIVERSE_ID_1` / `GAME_PLACE_ID_1` (fallbacks: `RAISE_YOUR_PETS_UNIVERSE_ID` / `RAISE_YOUR_PETS_PLACE_ID`)
