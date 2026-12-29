@@ -37,6 +37,8 @@ game/Languages/Java/raise_your_pets/target/
 
 # Rojo
 game/output/sourcemap.json
+*.rbxl
+*.rbxlx
 *.rbxl.lock
 *.rbxlx.lock
 roblox.yml
