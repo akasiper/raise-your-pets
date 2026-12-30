@@ -24,6 +24,7 @@ export type BandInfo = {
     resolveMs: number,
     triangles: number,
     fragments: number,
+    latencyMs: number, -- from the view being taken to its picture being complete
 }
 
 -- How the device is coping with this many workers, from recent frames.
@@ -44,7 +45,10 @@ export type Pool = {
     height: number,
     isReady: () -> boolean,
     hasFailed: () -> boolean,
-    -- Returns the newest completed frame (or nil) and dispatches the next one.
+    -- Called with every frame the moment its last band is in, so it can still be drawn in the
+    -- render step it was made for. Without it `tick` hands the frame out one step later.
+    present: ((buffer, BandInfo) -> ())?,
+    -- Returns the newest completed frame not presented yet (or nil) and dispatches the next one.
     tick: () -> (buffer?, BandInfo?),
     load: () -> Load,
     destroy: () -> (),
@@ -95,7 +99,9 @@ function LensBands.start(
         resolveMs = 0,
         triangles = 0,
         fragments = 0,
+        latencyMs = 0,
     }
+    local pool: Pool
 
     done.Event:Connect(
         function(
@@ -139,7 +145,8 @@ function LensBands.start(
             pendingInfo.fragments += fragments or 0
             received += 1
             if received == #actors then
-                completed = table.clone(pendingInfo)
+                pendingInfo.latencyMs = (os.clock() - sentAt) * 1000
+                local info = table.clone(pendingInfo)
                 inFlight = false
                 local wallMs = (lastFinish - firstStart) * 1000
                 if wallMs > 0 and pendingInfo.renderMs > 0 then
@@ -147,6 +154,11 @@ function LensBands.start(
                     measured.parallelism += (sumMs / wallMs - measured.parallelism) * k
                     measured.queueing += (wallMs / pendingInfo.renderMs - measured.queueing) * k
                     measured.frames += 1
+                end
+                if pool.present then
+                    pool.present(frame, info)
+                else
+                    completed = info
                 end
             end
         end
@@ -173,7 +185,6 @@ function LensBands.start(
     end
     folder.Parent = parent
 
-    local pool: Pool
     pool = {
         count = count,
         width = width,
@@ -208,6 +219,7 @@ function LensBands.start(
                     resolveMs = 0,
                     triangles = 0,
                     fragments = 0,
+                    latencyMs = 0,
                 }
                 inFlight = true
                 sentAt = os.clock()

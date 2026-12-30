@@ -56,8 +56,6 @@ export type View = {
 
 PlanetDraw.ID_TERRAIN = 1
 PlanetDraw.FAR_DEPTH_BIAS = 0.88 -- streamed terrain always wins where both exist
--- Occlusion floors are rebuilt before chunk OCCLUSION_AFTER, then x3, x9, ... (front to back).
-local OCCLUSION_AFTER = 12
 
 -- Terrain material colours by Lumina material id (dirt, grass, sand, rock, water, snow).
 local PALETTE: { [number]: number } = {
@@ -343,135 +341,53 @@ function PlanetDraw.draw(
         )
     end
 
-    -- Row band as two view-space planes (y = vw * tanY * ndc), for chunk bounding spheres.
-    local tanY = view.tanY
-    local bandTop = (1 - 2 * top / H) * tanY
-    local bandBottom = (1 - 2 * bottom / H) * tanY
-    local topNorm = math.sqrt(1 + bandTop * bandTop)
-    local bottomNorm = math.sqrt(1 + bandBottom * bandBottom)
-    local fullFrame = top <= 0 and bottom >= H
-    -- True when a sphere (world centre, radius) can touch the band's rows.
-    local function inBand(cx: number, cy: number, cz: number, r: number): boolean
-        if fullFrame then
-            return true
-        end
-        local dx, dy, dz = cx - ex, cy - ey, cz - ez
-        local vw = dx * fx + dy * fy + dz * fz
-        local vy = dx * ux + dy * uy + dz * uz
-        return not (vy - vw * bandTop > r * topNorm or vw * bandBottom - vy > r * bottomNorm)
-    end
     local clusterOn = {}
     local propCache = (target :: any).propClusters or {}
     (target :: any).propClusters = propCache
 
-    -- Occlusion: after the nearest chunks are drawn (front to back), the band's nearest-depth
-    -- floor per 8-column tile is taken from the depth buffer; a later cluster whose nearest
-    -- possible point is behind that floor everywhere it could cover can't win a depth test.
-    -- Exact: the floor only rises as more is drawn, and is rebuilt every frame. The far planet
-    -- is tested too, with its nearest 1/w scaled by its depth bias.
-    local TILE = 8
-    local tiles = (W + TILE - 1) // TILE
-    local tileMin = (target :: any).tileMin :: { number }?
-    if not tileMin or #tileMin ~= tiles then
-        tileMin = table.create(tiles, 0);
-        (target :: any).tileMin = tileMin
-    end
-    local occReady = false
-    local occFragments = 0
-    local iwBuf, rowOff = target.iw, target.rowOff
-    local rowBytes = W * 4
-    -- Walks each tile down the rows and stops at the first sky pixel (1/w = 0: nothing is
-    -- behind it). Skipped while nothing was drawn since the last refresh (same floors).
-    local function refreshOcclusion()
-        if target.fragments == occFragments then
-            return
-        end
-        occFragments = target.fragments
-        local mins = tileMin :: { number }
-        local rows = target.rowMax - target.rowMin + 1
-        local first = (target.rowMin - rowOff) * rowBytes
-        for k = 1, tiles do
-            local x0 = (k - 1) * TILE
-            local m = math.huge
-            local o = first + x0 * 4
-            if x0 + TILE <= W then
-                for _ = 1, rows do
-                    local v0, v1 = buffer.readf32(iwBuf, o), buffer.readf32(iwBuf, o + 4)
-                    local v2, v3 = buffer.readf32(iwBuf, o + 8), buffer.readf32(iwBuf, o + 12)
-                    local v4, v5 = buffer.readf32(iwBuf, o + 16), buffer.readf32(iwBuf, o + 20)
-                    local v6, v7 = buffer.readf32(iwBuf, o + 24), buffer.readf32(iwBuf, o + 28)
-                    if v1 < v0 then
-                        v0 = v1
-                    end
-                    if v3 < v2 then
-                        v2 = v3
-                    end
-                    if v5 < v4 then
-                        v4 = v5
-                    end
-                    if v7 < v6 then
-                        v6 = v7
-                    end
-                    if v2 < v0 then
-                        v0 = v2
-                    end
-                    if v6 < v4 then
-                        v4 = v6
-                    end
-                    if v4 < v0 then
-                        v0 = v4
-                    end
-                    if v0 < m then
-                        m = v0
-                        if m <= 0 then
-                            break
-                        end
-                    end
-                    o += rowBytes
-                end
-            else
-                for _ = 1, rows do
-                    for x = 0, W - x0 - 1 do
-                        local v = buffer.readf32(iwBuf, o + x * 4)
-                        if v < m then
-                            m = v
-                        end
-                    end
-                    if m <= 0 then
-                        break
-                    end
-                    o += rowBytes
-                end
-            end
-            mins[k] = m
-        end
-        occReady = true
-    end
-    local xScale = hw / view.tanX
-    local function occluded(cx: number, cy: number, cz: number, r: number, bias: number): boolean
+    -- The band's rows and the screen's sides as view-space planes (y = vw * tanY * ndc).
+    local tanX, tanY = view.tanX, view.tanY
+    local bandTop = (1 - 2 * top / H) * tanY
+    local bandBottom = (1 - 2 * bottom / H) * tanY
+    local topNorm = math.sqrt(1 + bandTop * bandTop)
+    local bottomNorm = math.sqrt(1 + bandBottom * bandBottom)
+    local sideNorm = math.sqrt(1 + tanX * tanX)
+    local hidden = Comic.hidden
+    local xScale, yScale = hw * sx, hh * sy
+    local lastX, firstY, lastY = W - 1, target.rowMin, target.rowMax
+    -- True when nothing inside a sphere (world centre, radius) can show: it is outside the band
+    -- or wholly behind what is drawn already (Comic.hidden; exact, because depth only gets
+    -- nearer while a frame is drawn). `bias` scales its nearest 1/w like the triangles in it.
+    local function culled(cx: number, cy: number, cz: number, r: number, bias: number): boolean
         local dx, dy, dz = cx - ex, cy - ey, cz - ez
         local vw = dx * fx + dy * fy + dz * fz
-        local nearW = vw - r
-        if nearW < 1 then
-            return false
+        local vy = dx * ux + dy * uy + dz * uz
+        if vy - vw * bandTop > r * topNorm or vw * bandBottom - vy > r * bottomNorm then
+            return true
         end
         local vx = dx * rx + dy * ry + dz * rz
-        local hi, lo = vx + r, vx - r
-        local x1 = hw + (if hi >= 0 then hi / nearW else hi / (vw + r)) * xScale
-        local x0 = hw + (if lo <= 0 then lo / nearW else lo / (vw + r)) * xScale
-        local k0 = math.max(x0 // TILE, 0) + 1
-        local k1 = math.min(x1 // TILE, tiles - 1) + 1
-        if k0 > k1 then
-            return false
+        local side = vw * tanX + r * sideNorm
+        if vx > side or -vx > side then
+            return true
         end
-        local iwNear = bias / nearW
-        local mins = tileMin :: { number }
-        for k = k0, k1 do
-            if mins[k] <= iwNear then
-                return false
-            end
+        local nearW, farW = vw - r, vw + r
+        if nearW < near then
+            return farW < near
         end
-        return true
+        -- Screen box of the sphere.
+        local left, right, low, high = vx - r, vx + r, vy - r, vy + r
+        local x0 = hw + left / (if left <= 0 then nearW else farW) * xScale
+        local x1 = hw + right / (if right >= 0 then nearW else farW) * xScale
+        local y0 = hh - high / (if high >= 0 then nearW else farW) * yScale
+        local y1 = hh - low / (if low <= 0 then nearW else farW) * yScale
+        return hidden(
+            target,
+            math.clamp(x0 // 1, 0, lastX),
+            math.clamp(x1 // 1, 0, lastX),
+            math.clamp(y0 // 1, firstY, lastY),
+            math.clamp(y1 // 1, firstY, lastY),
+            bias / nearW * 1.0001
+        )
     end
 
     -- Per-triangle material ids from mesh.mats (through matLut, default the terrain palette),
@@ -489,22 +405,13 @@ function PlanetDraw.draw(
         local skip2 = if skipNear then skipNear * skipNear else -1
         local cl = if prop then propClustersOf(propCache, mesh, id) else clustersOf(mesh)
         local anyOn = false
-        local occ = occReady and id == PlanetDraw.ID_TERRAIN
         for ci = 1, cl.count do
-            local ccx, ccy, ccz, cr = cl.cx[ci], cl.cy[ci], cl.cz[ci], cl.radius[ci]
-            local on = inBand(ccx, ccy, ccz, cr) and not (occ and occluded(ccx, ccy, ccz, cr, bias))
+            local on = not culled(cl.cx[ci], cl.cy[ci], cl.cz[ci], cl.radius[ci], bias)
             clusterOn[ci] = on
-            if on then
-                anyOn = true
-            end
-        end
-        if not anyOn then
-            return
-        end
-        for ci = 1, cl.count do
-            if not clusterOn[ci] then
+            if not on then
                 continue
             end
+            anyOn = true
             for _, o in cl.verts[ci] do
                 local dx, dy, dz = verts[o + 1] - ex, verts[o + 2] - ey, verts[o + 3] - ez
                 local vw = dx * fx + dy * fy + dz * fz
@@ -521,6 +428,9 @@ function PlanetDraw.draw(
                     skipV[o // 3 + 1] = qx * qx + qy * qy + qz * qz < skip2
                 end
             end
+        end
+        if not anyOn then
+            return
         end
         local drawn = 0
         local runs = cl.runs
@@ -580,33 +490,22 @@ function PlanetDraw.draw(
         target.triangles += drawn
     end
 
-    -- A due refresh waits for the next chunk drawn in the band (nothing is written between).
-    local occAt = OCCLUSION_AFTER
-    local occDue = false
-    for i, key in view.chunks do
-        if i == occAt then
-            occDue = true
-            occAt = occAt * 3
-        end
+    for _, key in view.chunks do
         local mesh = meshes[key]
         if mesh and mesh.vertCount > 0 then
             local br = mesh.boundRadius
-            if not fullFrame and br then
-                local dx = (mesh.centerX :: number) - ex
-                local dy = (mesh.centerY :: number) - ey
-                local dz = (mesh.centerZ :: number) - ez
-                local vw = dx * fx + dy * fy + dz * fz
-                local vy = dx * ux + dy * uy + dz * uz
-                local r = br + 1
-                if vy - vw * bandTop > r * topNorm or vw * bandBottom - vy > r * bottomNorm then
-                    continue
-                end
+            if
+                not br
+                or not culled(
+                    mesh.centerX :: number,
+                    mesh.centerY :: number,
+                    mesh.centerZ :: number,
+                    br + 1,
+                    1
+                )
+            then
+                drawIndexed(mesh, PlanetDraw.ID_TERRAIN)
             end
-            if occDue then
-                occDue = false
-                refreshOcclusion()
-            end
-            drawIndexed(mesh, PlanetDraw.ID_TERRAIN)
         end
     end
     if far then

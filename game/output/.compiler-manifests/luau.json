@@ -1,6 +1,6 @@
 {
   "language": "luau",
-  "updatedAt": "2026-12-29T19:41:54.100Z",
+  "updatedAt": "2026-12-30T03:18:33.945Z",
   "files": [
     "ReplicatedStorage/Events/MetadataRemote.luau",
     "ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Api.luau",
@@ -31,6 +31,7 @@
     "ReplicatedStorage/Shared/LensHud/ShipGauge.luau",
     "ReplicatedStorage/Shared/LensHud/StallNotice.luau",
     "ReplicatedStorage/Shared/LensHud/StatsHud.luau",
+    "ReplicatedStorage/Shared/LensPredict/Dent.luau",
     "ReplicatedStorage/Shared/LensPredict/Field.luau",
     "ReplicatedStorage/Shared/LensPredict/Ground.luau",
     "ReplicatedStorage/Shared/LensPredict/Motion.luau",
@@ -51,6 +52,7 @@
     "ReplicatedStorage/Shared/LensStream/Prediction.luau",
     "ReplicatedStorage/Shared/LensStream/Sim.luau",
     "ReplicatedStorage/Shared/LensStream/TerrainDecode.luau",
+    "ReplicatedStorage/Shared/LensStream/TerrainIntake.luau",
     "ReplicatedStorage/Shared/LensStream/Wire.luau",
     "ReplicatedStorage/Shared/LensStream/init.luau",
     "ReplicatedStorage/Shared/Libs/ChannelLog.luau",

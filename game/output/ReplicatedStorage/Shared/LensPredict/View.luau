@@ -82,19 +82,6 @@ function View.write(s: any, t: any, out: View)
     out.speed, out.escapeVelocity, out.gravity = s.speed, s.escapeVelocity, s.gravity
 end
 
-local MIXED = {
-    "camPitch",
-    "camDist",
-    "camAllowed",
-    "squash",
-    "detach",
-    "speedFx",
-    "atmosphere",
-    "speed",
-    "escapeVelocity",
-    "gravity",
-}
-
 -- Blend of two views (`f` 0 = a, 1 = b) into `out`. Yes / no facts (flags, gear) come from `b`:
 -- boarding or jumping shows the frame it is pressed.
 function View.mix(a: View, b: View, f: number, out: View)
@@ -104,9 +91,16 @@ function View.mix(a: View, b: View, f: number, out: View)
     out.rot = a.rot:Lerp(b.rot, f)
     out.camRot = a.camRot:Lerp(b.camRot, f)
     out.viewYaw = a.viewYaw + ((b.viewYaw - a.viewYaw + 32768) % 65536 - 32768) * f
-    for _, k in MIXED do
-        out[k] = a[k] + (b[k] - a[k]) * f
-    end
+    out.camPitch = a.camPitch + (b.camPitch - a.camPitch) * f
+    out.camDist = a.camDist + (b.camDist - a.camDist) * f
+    out.camAllowed = a.camAllowed + (b.camAllowed - a.camAllowed) * f
+    out.squash = a.squash + (b.squash - a.squash) * f
+    out.detach = a.detach + (b.detach - a.detach) * f
+    out.speedFx = a.speedFx + (b.speedFx - a.speedFx) * f
+    out.atmosphere = a.atmosphere + (b.atmosphere - a.atmosphere) * f
+    out.speed = a.speed + (b.speed - a.speed) * f
+    out.escapeVelocity = a.escapeVelocity + (b.escapeVelocity - a.escapeVelocity) * f
+    out.gravity = a.gravity + (b.gravity - a.gravity) * f
     out.gear, out.flags = b.gear, b.flags
     local sa, sb, ship = a.ship, b.ship, out.ship
     ship.pos = sa.pos:Lerp(sb.pos, f)
@@ -116,17 +110,18 @@ function View.mix(a: View, b: View, f: number, out: View)
     out.ballPos = a.ballPos:Lerp(b.ballPos, f)
 end
 
--- Everything `mix` writes, taken over from `a` as it is.
-function View.copy(a: View, out: View)
-    out.x, out.y, out.z, out.pos, out.vel = a.x, a.y, a.z, a.pos, a.vel
-    out.rot, out.camRot, out.viewYaw = a.rot, a.camRot, a.viewYaw
-    for _, k in MIXED do
-        out[k] = a[k]
-    end
-    out.gear, out.flags = a.gear, a.flags
+-- View `a` moved by (dx, dy, dz) into `out`.
+function View.shift(a: View, dx: number, dy: number, dz: number, out: View)
+    out.x, out.y, out.z = a.x + dx, a.y + dy, a.z + dz
+    out.pos = Vector3.new(out.x, out.y, out.z)
+    out.vel, out.rot, out.camRot, out.viewYaw = a.vel, a.rot, a.camRot, a.viewYaw
+    out.camPitch, out.camDist, out.camAllowed = a.camPitch, a.camDist, a.camAllowed
+    out.squash, out.detach, out.speedFx = a.squash, a.detach, a.speedFx
+    out.atmosphere, out.speed = a.atmosphere, a.speed
+    out.escapeVelocity, out.gravity = a.escapeVelocity, a.gravity
+    out.gear, out.flags, out.ballPos = a.gear, a.flags, a.ballPos
     local from, ship = a.ship, out.ship
     ship.pos, ship.vel, ship.rot, ship.thrust = from.pos, from.vel, from.rot, from.thrust
-    out.ballPos = a.ballPos
 end
 
 -- The avatar's scale for a squash value (Lumina `prop_poses`).

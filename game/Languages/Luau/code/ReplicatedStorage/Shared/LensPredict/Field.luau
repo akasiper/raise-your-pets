@@ -27,6 +27,7 @@ export type Terrain = {
     density: (x: number, y: number, z: number) -> number,
     crustDensity: (x: number, y: number, z: number) -> number,
     surfaceHeight: (x: number, y: number, z: number) -> number,
+    top: number?, -- nothing is solid further than this from the centre (nil: unknown)
 }
 
 local function frac(x: number): number
@@ -212,6 +213,13 @@ function Field.new(settings: { [string]: any }): any
         self.gen += 1
     end
 
+    -- A solid cell may stand higher than the planet's own mountains.
+    local function raise(x: number, y: number, z: number, value: number)
+        if value > 0 then
+            self.top = max(self.top, sqrt(x * x + y * y + z * z) + 1)
+        end
+    end
+
     local function setCell(x: number, y: number, z: number, value: number)
         if abs(x) <= EDIT_REACH and abs(y) <= EDIT_REACH and abs(z) <= EDIT_REACH then
             local k = cellKey(x, y, z)
@@ -219,6 +227,7 @@ function Field.new(settings: { [string]: any }): any
                 confirmedCount += 1
             end
             confirmed[k] = value
+            raise(x, y, z, value)
         end
     end
 
@@ -229,6 +238,8 @@ function Field.new(settings: { [string]: any }): any
         density = density,
         crustDensity = crustDensity,
         surfaceHeight = surfaceHeight,
+        -- Every noise of the crust at its highest, and the crust's lid.
+        top = radius + f * 0.54 + 1,
     }
 
     -- Lumina's brush (`Edits::terraform`): a ball of round(brush) cells around the rounded point.
@@ -305,6 +316,7 @@ function Field.new(settings: { [string]: any }): any
         brushCells(x, y, z, brush, function(cx, cy, cz)
             if abs(cx) <= EDIT_REACH and abs(cy) <= EDIT_REACH and abs(cz) <= EDIT_REACH then
                 table.insert(cells, cellKey(cx, cy, cz))
+                raise(cx, cy, cz, if add then 1 else -1)
             end
         end)
         table.insert(pending, { id = id, cells = cells, value = if add then 1 else -1 })

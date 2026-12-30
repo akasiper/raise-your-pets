@@ -116,6 +116,28 @@ function Ring.loadState(ring: any, tick: number, s: any): boolean
     return true
 end
 
+-- Whether `s` is exactly the state stored for `tick`.
+function Ring.isState(ring: any, tick: number, s: any): boolean
+    local slot = tick % ring.size
+    if readf64(ring.ticks, slot * 8) ~= tick then
+        return false
+    end
+    local b, o = ring.states, slot * STATE
+    for _, name in FIELDS do
+        if readf64(b, o) ~= s[name] then
+            return false
+        end
+        o += 8
+    end
+    local bits = readu32(b, o)
+    for i, name in FLAGS do
+        if (bit32.extract(bits, i - 1) == 1) ~= s[name] then
+            return false
+        end
+    end
+    return true
+end
+
 function Ring.saveInput(ring: any, tick: number, i: Input)
     local b, o = ring.inputs, tick % ring.size * INPUT
     buffer.writei8(b, o, i.moveX)

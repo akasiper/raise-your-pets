@@ -61,6 +61,8 @@ function StreamWorld.new(_settings: any?)
     self.screenParticles = {}
     self.chunksDrawn = 0
     self.coverReach = 0
+    self.missing = math.huge
+    self.missingAt = -1
     self.farMode = false
     self.lastRenderMs = 0
     self.geometryMs = 0
@@ -297,12 +299,16 @@ end
 -- Euclidean radius fully covered by received chunks (Manhattan ring m covers m / sqrt 3).
 function StreamWorld.updateCover(self)
     local terrain = Client.terrain
-    local missing = math.huge
-    for _, c in terrain.wantedList or {} do
-        if c.ring and not terrain.chunks[`{c.cx}_{c.cy}_{c.cz}`] then
-            missing = math.min(missing, c.dist)
+    if self.missingAt ~= terrain.changes then
+        local missing = math.huge
+        for _, c in terrain.wantedList or {} do
+            if c.ring and not terrain.chunks[`{c.cx}_{c.cy}_{c.cz}`] then
+                missing = math.min(missing, c.dist)
+            end
         end
+        self.missing, self.missingAt = missing, terrain.changes
     end
+    local missing = self.missing
     local cell = world().chunkCell or terrain.blockSize * 8
     self.coverReach = math.max(math.min(terrain.complete, missing - 1), 0) * cell / 1.7321
     self.farMode = terrain.farMode

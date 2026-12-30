@@ -69,9 +69,75 @@ export type Target = {
     geoBottom: number,
     iwMin: number, -- 1/w range of the triangles drawn this frame (colour LUT buckets in use)
     iwMax: number,
+    tileCols: number,
+    tileFloor: { number },
+    tileProbe: { number },
 }
 
 local ATTR_PAD = 8
+
+-- Depth tiles: per TILE_W x TILE_H pixels, a 1/w that every pixel of the tile has reached
+-- (`tileFloor`) and the byte offset of a pixel that was far away when last asked (`tileProbe`).
+-- 1/w only grows while a frame is drawn, so a floor stays true. The tile is searched again only
+-- once the probe pixel was covered by something nearer than what asks.
+local TILE_W, TILE_H = 16, 8
+
+local function resetTiles(t: Target)
+    local floors, probes = t.tileFloor, t.tileProbe
+    local cols = t.tileCols
+    local rows = (t.rowMax - t.rowOff) // TILE_H
+    for ty = 0, rows do
+        for tx = 0, cols - 1 do
+            local k = ty * cols + tx + 1
+            floors[k] = 0
+            probes[k] = (ty * TILE_H * t.width + tx * TILE_W) * 4
+        end
+    end
+end
+
+-- True when nothing at 1/w <= iw can show anywhere in the pixel box (inside the target's rows).
+local function hidden(
+    t: Target,
+    x0: number,
+    x1: number,
+    y0: number,
+    y1: number,
+    iw: number
+): boolean
+    local floors, probes, cols, iwBuf = t.tileFloor, t.tileProbe, t.tileCols, t.iw
+    local tx0, tx1 = x0 // TILE_W, x1 // TILE_W
+    local rowOff = t.rowOff
+    for ty = (y0 - rowOff) // TILE_H, (y1 - rowOff) // TILE_H do
+        for k = ty * cols + tx0 + 1, ty * cols + tx1 + 1 do
+            if floors[k] >= iw then
+                continue
+            end
+            if buffer.readf32(iwBuf, probes[k]) < iw then
+                return false
+            end
+            -- That pixel was covered: look for another one, or find the tile's new floor.
+            local W = t.width
+            local left = (k - 1 - ty * cols) * TILE_W
+            local right = math.min(left + TILE_W, W) - 1
+            local floor = math.huge
+            for y = ty * TILE_H, math.min(ty * TILE_H + TILE_H - 1, t.rowMax - rowOff) do
+                for o = (y * W + left) * 4, (y * W + right) * 4, 4 do
+                    local v = buffer.readf32(iwBuf, o)
+                    if v < floor then
+                        if v < iw then
+                            probes[k] = o
+                            return false
+                        end
+                        floor = v
+                    end
+                end
+            end
+            floors[k] = floor
+        end
+    end
+    return true
+end
+Comic.hidden = hidden
 
 function Comic.newTarget(width: number, height: number): Target
     local n = width * height
@@ -95,6 +161,9 @@ function Comic.newTarget(width: number, height: number): Target
         geoBottom = -1,
         iwMin = math.huge,
         iwMax = 0,
+        tileCols = (width + TILE_W - 1) // TILE_W,
+        tileFloor = {},
+        tileProbe = {},
     }
 end
 
@@ -123,6 +192,9 @@ function Comic.newBandTarget(width: number, height: number, y0: number, y1: numb
         geoBottom = -1,
         iwMin = math.huge,
         iwMax = 0,
+        tileCols = (width + TILE_W - 1) // TILE_W,
+        tileFloor = {},
+        tileProbe = {},
     }
 end
 
@@ -140,6 +212,7 @@ function Comic.begin(t: Target)
     t.iwMin, t.iwMax = math.huge, 0
     t.fragments = 0
     t.triangles = 0
+    resetTiles(t)
 end
 
 function Comic.pack(r: number, g: number, b: number): number
@@ -192,6 +265,7 @@ local function raster(
     local maxX = math.ceil(math.max(x0, x1, x2))
     local minY = math.floor(math.min(y0, y1, y2))
     local maxY = math.ceil(math.max(y0, y1, y2))
+    local thin = maxX - minX + maxY - minY > area * 1000
     if minX < 0 then
         minX = 0
     end
@@ -207,13 +281,20 @@ local function raster(
     if minX > maxX or minY > maxY then
         return
     end
+    local iwHi = math.max(iw0, iw1, iw2)
+    -- Behind what is already drawn there: no pixel of it can show. The margin covers pixels taken
+    -- up to 1e-7 outside an edge, whose 1/w is a little over iwHi; only a sliver (`thin`) could
+    -- exceed the margin.
+    if not thin and hidden(t, minX, maxX, minY, maxY, iwHi * 1.0001) then
+        return
+    end
     if minY < t.geoTop then
         t.geoTop = minY
     end
     if maxY > t.geoBottom then
         t.geoBottom = maxY
     end
-    local iwLo, iwHi = math.min(iw0, iw1, iw2), math.max(iw0, iw1, iw2)
+    local iwLo = math.min(iw0, iw1, iw2)
     if iwLo < t.iwMin then
         t.iwMin = iwLo
     end
@@ -303,15 +384,13 @@ local function raster(
         end
         if lo <= hi then
             local iwv, lv = iwRow + dIwX * lo, lRow + dLX * lo
-            local o = (rowIdx + lo) * 4
-            for _ = lo, hi do
+            for o = (rowIdx + lo) * 4, (rowIdx + hi) * 4, 4 do
                 if iwv > buffer.readf32(iwBuf, o) then
                     buffer.writef32(iwBuf, o, iwv)
-                    buffer.writeu32(attrBuf, o, base + bit32.band(lv, 255) * 256)
+                    buffer.writeu32(attrBuf, o, base + lv // 1 * 256)
                 end
                 iwv += dIwX
                 lv += dLX
-                o += 4
             end
             written += hi - lo + 1
         end
@@ -1073,32 +1152,33 @@ end
 
 local SUN_PLATE_R, SUN_PLATE_G, SUN_PLATE_B = plateColour(255, 214, 110, 1)
 
--- Tone tier per light byte (0 highlight .. 4 cross-hatch): plates on tone and shadow edges.
-local PLATE_TIER = buffer.create(256)
+-- Tone tier per light byte (at l + 1; 1 highlight .. 5 cross-hatch): plates on tone and shadow
+-- edges.
+local PLATE_TIER = table.create(256, 0)
 -- Colour dot plates: each prints its own dot screen (PLATE_CELL px, at PLATE_ANGLE degrees,
 -- like CMY plates against the key's 45 degree screen), decided per 2x2 block from the
--- misregistered light. Coverage per tone tier: plate 1 in highlights and halftone, plate 2 in
--- the hatching (the darks get the least); flat lit areas stay clean.
+-- misregistered light. One plate prints per tone tier: plate 1 in highlights and halftone, plate
+-- 2 in the hatching (the darks get the least); flat lit areas (PLATE_CLEAN) stay clean.
 local PLATE_CELL = 8
 local PLATE_ANGLE = { 15, 75 }
-local PLATE_COVER = { { 0.12, 0, 0.22, 0, 0 }, { 0, 0, 0, 0.22, 0.1 } }
--- Dot thresholds per plate and light byte (a block is inked where its screen value is lower).
-local PLATE_THRESH = { buffer.create(256), buffer.create(256) }
+local PLATE_CLEAN = 2
+local PLATE_ON = { 0, 0, 0, 1, 1 } -- plate - 1
+local PLATE_COVER = { 0.12, 0, 0.22, 0.22, 0.1 }
+-- Dot threshold per tier (a block is inked where the plate's screen value is lower): a dot of
+-- area `cover` (in cells) has squared radius cover / pi; screen values are squared distances
+-- scaled so 0.5 (a cell corner) is 255.
+local PLATE_DOT = table.create(5, 0)
+for tier, cover in PLATE_COVER do
+    PLATE_DOT[tier] = math.min(math.ceil(cover / math.pi / 0.5 * 255), 255)
+end
 for l = 0, 255 do
     local tone = toneOf(l)
-    local tier = if tone > 0.88
-        then 0
-        elseif tone > Comic.LIT then 1
-        elseif tone > Comic.HALFTONE then 2
-        elseif tone > Comic.HATCH then 3
-        else 4
-    buffer.writeu8(PLATE_TIER, l, tier)
-    for plate = 1, 2 do
-        -- A dot of area `cover` (in cells) has squared radius cover / pi; screen values are
-        -- squared distances scaled so 0.5 (a cell corner) is 255.
-        local thr = PLATE_COVER[plate][tier + 1] / math.pi / 0.5 * 255
-        buffer.writeu8(PLATE_THRESH[plate], l, math.min(math.ceil(thr), 255))
-    end
+    PLATE_TIER[l + 1] = if tone > 0.88
+        then 1
+        elseif tone > Comic.LIT then 2
+        elseif tone > Comic.HALFTONE then 3
+        elseif tone > Comic.HATCH then 4
+        else 5
 end
 
 -- Conservative screen box of a caster's shadow volume (caster to reach along -sun).
@@ -1508,9 +1588,8 @@ function Comic.resolve(t: Target, P: ResolveParams)
     local colours, skyLut, nm, bucketInv = lut.colours, lut.sky, lut.nm, lut.bucketInv
     local codes4, inks, plateA = lut.codes * 4, lut.inks, lut.plate
     local strength = math.clamp(Comic.MISREG_STRENGTH, 0, 1)
-    local plateScreen = if misOn then plateScreenFor(t) else PLATE_TIER
+    local plateScreen = if misOn then plateScreenFor(t) else tab.hatch
     local plateScreenRow = (W // 2 + 1) * 2
-    local plateThr1, plateThr2 = PLATE_THRESH[1], PLATE_THRESH[2]
     local haloCache = lut.halo
     local lastBucket = FOG_BUCKETS - 1
     -- Pixels are interpolated between their triangle's vertices, so their buckets lie within
@@ -1830,22 +1909,11 @@ function Comic.resolve(t: Target, P: ResolveParams)
     end
     local rowBytes = W * 4
     local creaseMin = 1 / 90
-    local maskRow, maskAny = -1, false
+    local maskFrom, maskTo = 0, -1 -- pixels a shadow may be marked on in this row pair
     -- Ink is decided per 2x2 block (bold 2 px lines, a quarter of the tests): the block's
     -- top-left pixel is tested against its four neighbours in both directions, so an edge on
     -- either side of the sample still inks the block. Odd rows reuse the even row's mask,
     -- except with rim light, which splits blocks on silhouettes into ink and rim pixels.
-    -- Mask bytes: 0 paint, 1 ink, 2 rim (the colour LUT's ink slot).
-    local inkMask = (t :: any).inkMask :: buffer?
-    if not inkMask or buffer.len(inkMask) ~= W + 1 then
-        inkMask = buffer.create(W + 1);
-        (t :: any).inkMask = inkMask
-    end
-    local inkMaskOdd = (t :: any).inkMaskOdd :: buffer?
-    if not inkMaskOdd or buffer.len(inkMaskOdd) ~= W + 1 then
-        inkMaskOdd = buffer.create(W + 1);
-        (t :: any).inkMaskOdd = inkMaskOdd
-    end
     -- Misregistration fringes: ink blocks found by the mask pass seed them (x, row pair, 1/w
     -- of the geometry), and after the band is resolved only the pixels one block over from a
     -- seed are recoloured. The band's ink masks are kept per row so those skip drawn ink.
@@ -1864,121 +1932,279 @@ function Comic.resolve(t: Target, P: ResolveParams)
             bandMask = buffer.create(size);
             (t :: any).misMask = bandMask
         end
+        buffer.fill(bandMask, 0, 0)
     end
-    local inkRow = -1
     local storedLast = t.rowOff + buffer.len(iwBuf) // rowBytes - 1
     local skySi, skyHaze = 0, -1
     -- Last halo cache entry (neighbouring pixels mostly share one).
     local memoKey, memoColour = 0, 0
-
-    for y = t.bandY0, t.bandY1 - 1 do
-        local ndcY = ndcYs[y + 1]
-        local upRow, sunRow = fU + ndcY * uU, fL + ndcY * uL
-        -- The row's rays span a plane with normal right x (fwd + ndcY up) ~ (up - ndcY fwd); the
-        -- sun glow can only reach the row when the sun is within the glow angle of that plane.
-        local sunInRow = math.abs(uL - ndcY * fL) / math.sqrt(1 + ndcY * ndcY) <= glowSin
-        local eRow = eF + ndcY * eU
-        local haloSkyX, haloSkyLvl, haloGndX, haloGndLvl = -2, 0, -2, 0
-        local gd0, gd1, gd2, gd3, sk0, sk1, sk2, sk3 = 1, 0, 1, 0, 1, 0, 1, 0
-        if halo then
-            local c = 1 + ndcY * ndcY
-            if gndT >= 0 then
-                gd0, gd1, gd2, gd3 =
-                    quadSpans(eR * eR - gndT, 2 * eRow * eR, eRow * eRow - gndT * c)
-            end
-            -- ed < 0: one side of eRow + ndcX eR = 0.
-            local h0, h1 = 0, lastCol
-            if eR > 0 then
-                h1 = col(-eRow / eR, true)
-            elseif eR < 0 then
-                h0 = col(-eRow / eR, false)
-            elseif eRow >= 0 then
-                h0, h1 = 1, 0
-            end
-            if skyT <= 0 then
-                sk0, sk1 = h0, h1
+    -- The distance bucket in use: 1/w range [bucketLo, bucketHi] and byte offset in `colours`.
+    local bucketLo, bucketHi, bucketAt = math.huge, 1e-30, 0
+    local inkStep = nm * codes4
+    local CONTOUR = CODE_CONTOUR * 4
+    local runs = {}
+    -- Contour tier: on where the pixel lies on its triangle's bucket lines.
+    local function contourOf(o: number, attr: number): number
+        return bit32.extract(buffer.readu8(contourBuf, o // 4), bit32.extract(attr, 16, 3)) * 4
+    end
+    -- One ground pixel, with the distance bucket looked up. `misAttr` holds its colour plate.
+    local function paint(o: number, iwv: number, slot: number, misAttr: number)
+        if iwv < bucketLo or iwv > bucketHi then
+            -- Another bucket: its colours, and the 1/w range that surely stays in it.
+            local bucket = bucketInv / iwv // 1
+            if bucket >= lastBucket then
+                bucket = lastBucket
+                bucketLo, bucketHi = 1e-30, bucketInv / bucket * (1 - 1e-9)
             else
-                sk0, sk1, sk2, sk3 =
-                    quadSpans(skyT - eR * eR, -2 * eRow * eR, skyT * c - eRow * eRow)
-                sk0, sk1 = math.max(sk0, h0), math.min(sk1, h1)
-                sk2, sk3 = math.max(sk2, h0), math.min(sk3, h1)
+                bucketLo = bucketInv / (bucket + 1) * (1 + 1e-9)
+                bucketHi = if bucket > 0 then bucketInv / bucket * (1 - 1e-9) else math.huge
+            end
+            if iwv < bucketLo or iwv > bucketHi then
+                bucketLo, bucketHi = iwv, iwv
+            end
+            bucketAt = bucket * inks * inkStep
+        end
+        local attr = buffer.readu32(attrBuf, o)
+        local shade = buffer.readu8(shadeLut, buffer.readu32(patternBuf, o) + attr // 256 % 256)
+        if shade >= CONTOUR then
+            shade += contourOf(o, attr)
+        end
+        buffer.writeu32(
+            out,
+            o,
+            buffer.readu32(colours, bucketAt + slot * inkStep + misAttr % 256 * codes4 + shade)
+        )
+    end
+    -- Stars: one in 211 cells of the view direction. A cell is several pixels wide, so its hash is
+    -- kept until the direction leaves it.
+    local starX, starY, starZ, star = math.huge, 0, 0, false
+    local function isStar(cx: number, cy: number, cz: number): boolean
+        return bit32.bxor(
+            cx * 73856093 % 4294967296,
+            cy * 19349663 % 4294967296,
+            cz * 83492791 % 4294967296
+        ) % 211 == 0
+    end
+    local function starOver(colour: number): number
+        local st = 255 * (1 - atmo / 0.6)
+        local cr, cg, cb = colour % 256, (colour // 256) % 256, (colour // 65536) % 256
+        return rgb(math.max(cr, st), math.max(cg, st), math.max(cb, st * 0.92))
+    end
+    -- Stars over a finished run of plain sky.
+    local function starRow(rowO: number, x0: number, x1: number, ndcY: number)
+        local upX, upY, upZ = ndcY * ux, ndcY * uy, ndcY * uz
+        local lastX, lastY, lastZ, on = math.huge, 0, 0, false
+        for x = x0, x1 do
+            local o = rowO + x * 4
+            local ndcX, invLen = ndcXs[x + 1], buffer.readf32(invLenBuf, o)
+            local cx = (fx + ndcX * rx + upX) * invLen * 90 // 1
+            local cy = (fy + ndcX * ry + upY) * invLen * 90 // 1
+            local cz = (fz + ndcX * rz + upZ) * invLen * 90 // 1
+            if cx ~= lastX or cy ~= lastY or cz ~= lastZ then
+                lastX, lastY, lastZ = cx, cy, cz
+                on = isStar(cx, cy, cz)
+            end
+            if on then
+                buffer.writeu32(out, o, starOver(buffer.readu32(out, o)))
             end
         end
-        local gndOn, skyOn = gd0 <= gd1 or gd2 <= gd3, sk0 <= sk1 or sk2 <= sk3
-        local o = (y - t.rowOff) * rowBytes
-        -- Shadow pass: each caster walks only the pixels its shadow volume can reach on this
-        -- row and marks the lit ones it blocks; the colour pass then reads one byte per pixel.
-        -- Odd rows reuse the even row above (the band target always holds it).
-        local oddRow = y % 2 == 1
-        if nCasters > 0 and maskRow ~= y - y % 2 then
-            local sy = y - y % 2
-            local sNdcY = ndcYs[sy + 1]
-            local sO = (sy - t.rowOff) * rowBytes
-            maskRow = sy
-            maskAny = false
-            buffer.fill(shadowMask, 0, 0, W)
-            for ci = 1, nCasters do
-                rowSpan(ci, sy, sNdcY)
-                local s0 = math.max(math.ceil(spans[ci * 2 - 1]), 0)
-                local s1 = math.min(math.floor(spans[ci * 2]), W - 1)
-                if s0 <= s1 then
-                    if shadeRow(ci, sNdcY, sO, s0, s1) then
-                        maskAny = true
+    end
+    -- Whole pixel pairs of sky away from the sun and the halo: gradient, haze dots and stars.
+    local function skyRow(rowO: number, x0: number, x1: number, ndcY: number, upRow: number)
+        for x = x0, x1, 2 do
+            local o = rowO + x * 4
+            local upness = (upRow + ndcXs[x + 1] * rU) * buffer.readf32(invLenBuf, o)
+            local si = if upness > 0 then upness * skyMax // 1 else 0
+            if si > skyMax then
+                si = skyMax
+            end
+            local colour = skyLut[si + 1]
+            if haze and upness < 0.35 then
+                local density = (0.35 - (if upness > 0 then upness else 0))
+                    * 1.5714
+                    * 0.55
+                    * atmo
+                    * 0.318
+                local dotColour = skyLut[SKY_STEPS + si + 1]
+                buffer.writeu32(
+                    out,
+                    o,
+                    if buffer.readf32(dotBuf, o) < density then dotColour else colour
+                )
+                buffer.writeu32(
+                    out,
+                    o + 4,
+                    if buffer.readf32(dotBuf, o + 4) < density then dotColour else colour
+                )
+            else
+                buffer.writeu32(out, o, colour)
+                buffer.writeu32(out, o + 4, colour)
+            end
+        end
+        if stars then
+            starRow(rowO, x0, x1, ndcY)
+        end
+    end
+    -- Halo over ground, drawn on the finished row's pixels [x0, x1]: a thicker veil toward the
+    -- limb, where the line of sight crosses more air. Sampled on even pixels.
+    local function veilRow(eRow: number, rowO: number, x0: number, x1: number)
+        local at, lvl = -2, 0
+        for x = x0, x1 do
+            local o = rowO + x * 4
+            if buffer.readu32(attrBuf, o) // 524288 ~= 1 then
+                continue
+            end
+            if bit32.band(x, 1) == 0 or at ~= x - 1 then
+                at = x
+                local ed = (eRow + ndcXs[x + 1] * eR) * buffer.readf32(invLenBuf, o)
+                local q = (eE - ed * ed - limbB2) * limbInv
+                lvl = if q > 0 then math.floor(haloK * 0.42 * q * q * HALO_LEVELS) else 0
+            end
+            if lvl > 0 then
+                local colour = buffer.readu32(out, o)
+                local hk = colour * 32 + lvl
+                if hk ~= memoKey then
+                    local c = haloCache[hk]
+                    if not c then
+                        c = blendHalo(colour, lvl / HALO_LEVELS)
+                        haloCache[hk] = c
                     end
+                    memoKey, memoColour = hk, c
+                end
+                buffer.writeu32(out, o, memoColour)
+            end
+        end
+    end
+    -- Shadows on row y: marked pixels lose their light before the row is coloured.
+    local function darkenRow(o: number, oddRow: boolean)
+        for x = maskFrom, maskTo do
+            local m = buffer.readu8(shadowMask, x)
+            if m == 0 then
+                continue
+            end
+            local po = o + x * 4
+            if m == 1 and not oddRow then
+                buffer.writeu8(attrBuf, po + 1, 0)
+            elseif buffer.readu8(attrBuf, po + 1) > 5 then
+                -- Inherited from the sampled pixel: only onto the same surface.
+                local so = po - bit32.band(x, 1) * 4 - (if oddRow then rowBytes else 0)
+                local siw, iwv = buffer.readf32(iwBuf, so), buffer.readf32(iwBuf, po)
+                if
+                    buffer.readu32(attrBuf, so) // 524288
+                        == buffer.readu32(attrBuf, po) // 524288
+                    and siw > iwv * 0.8
+                    and siw < iwv * 1.25
+                then
+                    buffer.writeu8(attrBuf, po + 1, 0)
                 end
             end
         end
-        local anyShadow = maskAny
-        local skyPrevX = -2
-        local lastX = W - 1
-        local iy = y - y % 2
-        if inkRow ~= iy then
-            inkRow = iy
-            local so = (iy - t.rowOff) * rowBytes
+    end
+
+    -- Row pairs, in 2x2 blocks: shadows, then ink, plates and paint of the ground together (they
+    -- need the same pixels), then the sky and the ground halo row by row.
+    -- Every picture size is even, and so are the bands' edges.
+    local lastX = W - 1
+    local stored = buffer.len(iwBuf)
+    for iy = t.bandY0, t.bandY1 - 1, 2 do
+        local so = (iy - t.rowOff) * rowBytes
+        local anyShadow = false
+        if nCasters > 0 then
+            -- Each caster walks only the pixels its shadow volume can reach on the even row and
+            -- marks the lit ones it blocks; both rows take their shadows from those marks.
+            local sNdcY = ndcYs[iy + 1]
+            maskFrom, maskTo = W, -1
+            buffer.fill(shadowMask, 0, 0, W)
+            for ci = 1, nCasters do
+                rowSpan(ci, iy, sNdcY)
+                local s0 = math.max(math.ceil(spans[ci * 2 - 1]), 0)
+                local s1 = math.min(math.floor(spans[ci * 2]), lastX)
+                if s0 <= s1 and shadeRow(ci, sNdcY, so, s0, s1) then
+                    anyShadow = true
+                    maskFrom = math.min(maskFrom, s0 - s0 % 2)
+                    maskTo = math.max(maskTo, math.min(s1 + 1, lastX))
+                end
+            end
+            if anyShadow then
+                darkenRow(so, false)
+                darkenRow(so + rowBytes, true)
+            end
+        end
+        -- Runs of blocks with sky in them: first pixel, last pixel, 1 when all of it is sky.
+        local nRuns, inSky, allSky = 0, false, false
+        -- The pair and its neighbours all sky: nothing to ink or paint.
+        local clear = iy + 1 < t.geoTop or iy - 1 > t.geoBottom
+        if clear then
+            nRuns = 1
+            runs[1], runs[2], runs[3] = 0, lastX, 1
+        else
             -- Missing neighbours (frame or stored-row edges) read the pixel itself, as if equal.
             local upBytes = if iy - 1 >= t.rowOff then rowBytes else 0
-            local downBytes = if iy + 1 <= storedLast then rowBytes else 0
-            local mask = inkMask :: buffer
-            local maskOdd = inkMaskOdd :: buffer
-            -- Misregistered plates: the colour plate's light is read 2 px right and 1 px down.
-            local plateOff = (if iy + 1 <= storedLast then rowBytes else 0) + 8
             local scrRow = (iy - t.bandY0) // 2 * plateScreenRow
-            -- Block rows and their neighbours all sky: nothing to ink (the loop runs zero times).
-            local blocksEnd = lastX
-            if iy + 1 < t.geoTop or iy - 1 > t.geoBottom then
-                buffer.fill(mask, 0, 0)
-                buffer.fill(maskOdd, 0, 0)
-                blocksEnd = -1
-            end
+            local maskAt = (iy - t.bandY0) * W
+            -- Misregistration: the colour plate is read 2 px right and 1 px down of the pixel, so
+            -- the upper row takes it from the next block's lower row. The lower row takes it from
+            -- the row below, whose last two reads would wrap: they hold the row's last pixel for
+            -- now (restored after the pair).
+            local below = if so + 2 * rowBytes < stored then rowBytes else 0
+            local misOff = below + 8
+            local misAt = so + rowBytes * 2 + below
+            local wrapLight = buffer.readu8(attrBuf, so + rowBytes * 2 + 1)
+            local saved0, saved1 =
+                buffer.readu32(attrBuf, misAt), buffer.readu32(attrBuf, misAt + 4)
+            local src = buffer.readu32(attrBuf, misAt - 4)
+            buffer.writeu32(attrBuf, misAt, src)
+            buffer.writeu32(attrBuf, misAt + 4, src)
+            -- Attrs of the next block's lower row (-1: not read yet).
+            local nc, nd = -1, -1
             -- The left neighbour of a block is the right neighbour of the block before.
             local ql = buffer.readf32(iwBuf, so)
-            for x = 0, blocksEnd, 2 do
+            for x = 0, lastX, 2 do
                 local po = so + x * 4
-                local p = buffer.readf32(iwBuf, po)
-                local qr = if x < lastX then buffer.readf32(iwBuf, po + 4) else p
+                local pd = po + rowBytes
+                local p, qr = buffer.readf32(iwBuf, po), buffer.readf32(iwBuf, po + 4)
+                local qd, qx = buffer.readf32(iwBuf, pd), buffer.readf32(iwBuf, pd + 4)
                 local qu = buffer.readf32(iwBuf, po - upBytes)
-                local qd = buffer.readf32(iwBuf, po + downBytes)
+                if p <= 0 and qr <= 0 and qd <= 0 and qx <= 0 and ql <= 0 and qu <= 0 then
+                    if not (inSky and allSky) then
+                        inSky, allSky = true, true
+                        nRuns += 1
+                        runs[nRuns * 3 - 2], runs[nRuns * 3] = x, 1
+                    end
+                    runs[nRuns * 3 - 1] = x + 1
+                    ql = qr
+                    nc = -1
+                    continue
+                end
+                if nc < 0 then
+                    nc, nd = buffer.readu32(attrBuf, pd), buffer.readu32(attrBuf, pd + 4)
+                end
+                local ac, ad = nc, nd
+                local nextLight
+                if x + 2 < lastX then
+                    nc, nd = buffer.readu32(attrBuf, pd + 8), buffer.readu32(attrBuf, pd + 12)
+                    nextLight = nc // 256 % 256
+                else
+                    nc, nd = ad, ad
+                    nextLight = wrapLight
+                end
+                local aa = buffer.readu32(attrBuf, po)
                 local ink
                 if p <= 0 then
                     -- Sky sample: inked next to any geometry (the jump test below with p = 0).
                     ink = ql > 0 or qr > 0 or qu > 0 or qd > 0
                 else
-                    local qmin = math.min(math.min(ql, qr), math.min(qu, qd))
-                    local qmax = math.max(math.max(ql, qr), math.max(qu, qd))
+                    local qmin, qmax = math.min(ql, qr, qu, qd), math.max(ql, qr, qu, qd)
                     -- A jump in inverse depth: 1/q - 1/p > 0.055/p + 0.3 (no divisions), with
                     -- the sample as the near or the far side; sky (0) is always far.
                     ink = p > qmin * (1.055 + 0.3 * p) or qmax > p * (1.055 + 0.3 * qmax)
                     if not ink then
-                        local id = bit32.rshift(buffer.readu32(attrBuf, po), 19)
+                        local id = aa // 524288
                         if id > 1 then
-                            ink = (
-                                x > 0
-                                and bit32.rshift(buffer.readu32(attrBuf, po - 4), 19) ~= id
-                            )
-                                or (x < lastX and bit32.rshift(buffer.readu32(attrBuf, po + 4), 19) ~= id)
-                                or bit32.rshift(buffer.readu32(attrBuf, po - upBytes), 19) ~= id
-                                or bit32.rshift(buffer.readu32(attrBuf, po + downBytes), 19)
-                                    ~= id
+                            ink = (x > 0 and buffer.readu32(attrBuf, po - 4) // 524288 ~= id)
+                                or buffer.readu32(attrBuf, po + 4) // 524288 ~= id
+                                or buffer.readu32(attrBuf, po - upBytes) // 524288 ~= id
+                                or ac // 524288 ~= id
                         elseif p > creaseMin and qmin > 0 then
                             -- 1/w is affine on planes, so its second difference measures creases.
                             ink = math.max(math.abs(ql + qr - 2 * p), math.abs(qu + qd - 2 * p))
@@ -1986,290 +2212,354 @@ function Comic.resolve(t: Target, P: ResolveParams)
                         end
                     end
                 end
-                if ink and misOn then
-                    nSeeds += 1
-                    (seedX :: { number })[nSeeds], (seedY :: { number })[nSeeds] = x, iy;
-                    (seedW :: { number })[nSeeds] = if p > 0
-                        then p
-                        else math.max(math.max(ql, qr), math.max(qu, qd))
-                end
-                -- Plates on paint, per block: where the colour plate's light falls in a darker
-                -- tone tier than the key (plate 1) or a lighter one (plate 2) - tone and shadow
-                -- edges - or else where a colour plate's dot screen inks the block.
-                local plate = 0
-                if misOn and p > 0 and (rimOn or not ink) then
-                    local l = bit32.extract(buffer.readu32(attrBuf, po), 8, 8)
-                    local l2 = bit32.extract(buffer.readu32(attrBuf, po + plateOff), 8, 8)
-                    if anyShadow then
-                        if buffer.readu8(shadowMask, x) ~= 0 then
-                            l = 0
-                        end
-                        if
-                            buffer.readu8(shadowMask, if x < lastX - 1 then x + 2 else lastX) ~= 0
-                        then
-                            l2 = 0
-                        end
-                    end
-                    local t1, t2 = buffer.readu8(PLATE_TIER, l), buffer.readu8(PLATE_TIER, l2)
-                    if
-                        t2 > t1
-                        or (
-                            t2 == t1
-                            and buffer.readu8(plateScreen, scrRow + x)
-                                < buffer.readu8(plateThr1, l2)
-                        )
-                    then
-                        plate = plateA
-                    elseif
-                        t2 < t1
-                        or buffer.readu8(plateScreen, scrRow + x + 1)
-                            < buffer.readu8(plateThr2, l2)
-                    then
-                        plate = plateA + 1
-                    end
-                end
-                if rimOn then
-                    -- u16 per row: low byte pixel x, high byte x + 1.
-                    local e, od = 0, 0
-                    if ink then
-                        e, od = 257, 257
+                -- Ink slot of the block in the colour LUT: 0 paint, 1 ink, 2 rim, or a plate.
+                local slot = 0
+                local split = false
+                local sa, sb, sc, sd = 1, 1, 1, 1
+                if ink then
+                    slot = 1
+                    if rimOn then
                         local up, left = qu < p * RIM_FAR, ql < p * RIM_FAR
                         if up or left then
                             -- Silhouette against far depth above / left: ink stays on the
                             -- edge pixels, the rim takes the ones just inside.
-                            e = 1 + (if up then 256 else 512)
-                            od = (if left then 1 else 2) + 512
+                            split = true
+                            sb = if up then 1 else 2
+                            sc = if left then 1 else 2
+                            sd = 2
                         end
                     end
-                    if plate ~= 0 then
-                        -- Paint pixels of the block (mask byte 0) take the plate slot.
-                        e = (if e % 256 ~= 0 then e % 256 else plate)
-                            + (if e >= 256 then e - e % 256 else plate * 256)
-                        od = (if od % 256 ~= 0 then od % 256 else plate)
-                            + (if od >= 256 then od - od % 256 else plate * 256)
+                    if misOn then
+                        nSeeds += 1
+                        (seedX :: { number })[nSeeds], (seedY :: { number })[nSeeds] = x, iy;
+                        (seedW :: { number })[nSeeds] = if p > 0
+                            then p
+                            else math.max(ql, qr, qu, qd)
+                        buffer.writeu16(bandMask :: buffer, maskAt + x, sa + sb * 256)
+                        buffer.writeu16(bandMask :: buffer, maskAt + W + x, sc + sd * 256)
                     end
-                    buffer.writeu16(mask, x, e)
-                    buffer.writeu16(maskOdd, x, od)
+                elseif misOn and p > 0 then
+                    -- Plates on paint, per block: where the colour plate's light falls in a darker
+                    -- tone tier than the key (plate 1) or a lighter one (plate 2) - tone and shadow
+                    -- edges - or else where a colour plate's dot screen inks the block.
+                    if anyShadow and buffer.readu8(shadowMask, math.min(x + 2, lastX)) ~= 0 then
+                        nextLight = 0
+                    end
+                    local t1, t2 = PLATE_TIER[aa // 256 % 256 + 1], PLATE_TIER[nextLight + 1]
+                    if t2 > t1 then
+                        slot = plateA
+                    elseif t2 < t1 then
+                        slot = plateA + 1
+                    elseif t2 ~= PLATE_CLEAN then
+                        -- The tone's one inking plate and its dot size.
+                        local on = PLATE_ON[t2]
+                        if buffer.readu8(plateScreen, scrRow + x + on) < PLATE_DOT[t2] then
+                            slot = plateA + on
+                        end
+                    end
+                end
+                if
+                    p >= bucketLo
+                    and p <= bucketHi
+                    and qr >= bucketLo
+                    and qr <= bucketHi
+                    and qd >= bucketLo
+                    and qd <= bucketHi
+                    and qx >= bucketLo
+                    and qx <= bucketHi
+                    and not split
+                then
+                    -- Four ground pixels in one distance bucket and one ink slot.
+                    inSky = false
+                    local at = bucketAt + slot * inkStep
+                    local ab = buffer.readu32(attrBuf, po + 4)
+                    local ma, mb, mc, md
+                    if misOn then
+                        ma, mb = nc % 256, nd % 256
+                        mc = buffer.readu8(attrBuf, pd + misOff)
+                        md = buffer.readu8(attrBuf, pd + misOff + 4)
+                    else
+                        ma, mb, mc, md = aa % 256, ab % 256, ac % 256, ad % 256
+                    end
+                    local shade =
+                        buffer.readu8(shadeLut, buffer.readu32(patternBuf, po) + aa // 256 % 256)
+                    if shade >= CONTOUR then
+                        shade += contourOf(po, aa)
+                    end
+                    buffer.writeu32(out, po, buffer.readu32(colours, at + ma * codes4 + shade))
+                    shade = buffer.readu8(
+                        shadeLut,
+                        buffer.readu32(patternBuf, po + 4) + ab // 256 % 256
+                    )
+                    if shade >= CONTOUR then
+                        shade += contourOf(po + 4, ab)
+                    end
+                    buffer.writeu32(out, po + 4, buffer.readu32(colours, at + mb * codes4 + shade))
+                    shade =
+                        buffer.readu8(shadeLut, buffer.readu32(patternBuf, pd) + ac // 256 % 256)
+                    if shade >= CONTOUR then
+                        shade += contourOf(pd, ac)
+                    end
+                    buffer.writeu32(out, pd, buffer.readu32(colours, at + mc * codes4 + shade))
+                    shade = buffer.readu8(
+                        shadeLut,
+                        buffer.readu32(patternBuf, pd + 4) + ad // 256 % 256
+                    )
+                    if shade >= CONTOUR then
+                        shade += contourOf(pd + 4, ad)
+                    end
+                    buffer.writeu32(out, pd + 4, buffer.readu32(colours, at + md * codes4 + shade))
                 else
-                    buffer.writeu16(mask, x, if ink then 257 else plate * 257)
+                    if p <= 0 or qr <= 0 or qd <= 0 or qx <= 0 then
+                        if not inSky or allSky then
+                            inSky, allSky = true, false
+                            nRuns += 1
+                            runs[nRuns * 3 - 2], runs[nRuns * 3] = x, 0
+                        end
+                        runs[nRuns * 3 - 1] = x + 1
+                    else
+                        inSky = false
+                    end
+                    if not split then
+                        sa, sb, sc, sd = slot, slot, slot, slot
+                    end
+                    if p > 0 then
+                        paint(po, p, sa, if misOn then nc else aa)
+                    end
+                    if qr > 0 then
+                        paint(po + 4, qr, sb, if misOn then nd else buffer.readu32(attrBuf, po + 4))
+                    end
+                    if qd > 0 then
+                        paint(
+                            pd,
+                            qd,
+                            sc,
+                            if misOn then buffer.readu32(attrBuf, pd + misOff) else ac
+                        )
+                    end
+                    if qx > 0 then
+                        paint(
+                            pd + 4,
+                            qx,
+                            sd,
+                            if misOn then buffer.readu32(attrBuf, pd + misOff + 4) else ad
+                        )
+                    end
                 end
                 ql = qr
             end
+            buffer.writeu32(attrBuf, misAt, saved0)
+            buffer.writeu32(attrBuf, misAt + 4, saved1)
         end
-        local inkRowMask = if oddRow and rimOn then inkMaskOdd :: buffer else inkMask :: buffer
-        if misOn then
-            buffer.copy(bandMask :: buffer, (y - t.bandY0) * W, inkRowMask, 0, W)
-        end
-        -- Misregistration: the colour plate (palette index, light, shade pattern) is read 2 px
-        -- right and 1 px down of the pixel. The row's last two pixels would wrap into the next
-        -- rows, so the attrs they read briefly hold the clamped source (restored after the row).
-        local misOff, misAt, misSaved0, misSaved1 = 0, -1, 0, 0
-        if misOn then
-            local dy = if y + 1 <= storedLast then rowBytes else 0
-            misOff = dy + 8
-            misAt = o + rowBytes + dy
-            misSaved0, misSaved1 =
-                buffer.readu32(attrBuf, misAt), buffer.readu32(attrBuf, misAt + 4)
-            local src = buffer.readu32(attrBuf, o + rowBytes - 4 + dy)
-            buffer.writeu32(attrBuf, misAt, src)
-            buffer.writeu32(attrBuf, misAt + 4, src)
-        end
-        for x = 0, lastX do
-            local iwv = buffer.readf32(iwBuf, o)
-            if iwv <= 0 then
-                -- Gradient and haze density are sampled on even pixels (the dots stay per pixel).
-                if bit32.band(x, 1) == 0 or skyPrevX ~= x - 1 then
-                    local upness = (upRow + ndcXs[x + 1] * rU) * buffer.readf32(invLenBuf, o)
-                    skySi = if upness > 0 then math.floor(upness * skyMax) else 0
-                    skyHaze = if haze and upness < 0.35
-                        then (0.35 - (if upness > 0 then upness else 0)) * 1.5714 * 0.55 * atmo * 0.318
-                        else -1
-                    skyPrevX = x
+        for y = iy, iy + 1 do
+            local ndcY = ndcYs[y + 1]
+            local upRow, sunRow = fU + ndcY * uU, fL + ndcY * uL
+            -- The row's rays span a plane with normal right x (fwd + ndcY up) ~ (up - ndcY fwd); the
+            -- sun glow can only reach the row when the sun is within the glow angle of that plane.
+            local sunInRow = math.abs(uL - ndcY * fL) / math.sqrt(1 + ndcY * ndcY) <= glowSin
+            local eRow = eF + ndcY * eU
+            local haloSkyX, haloSkyLvl = -2, 0
+            local gd0, gd1, gd2, gd3, sk0, sk1, sk2, sk3 = 1, 0, 1, 0, 1, 0, 1, 0
+            if halo then
+                local c = 1 + ndcY * ndcY
+                if gndT >= 0 then
+                    gd0, gd1, gd2, gd3 =
+                        quadSpans(eR * eR - gndT, 2 * eRow * eR, eRow * eRow - gndT * c)
                 end
-                local si = skySi
-                local skyIdx = (if si > skyMax then skyMax else si) + 1
-                if skyHaze > 0 and buffer.readf32(dotBuf, o) < skyHaze then
-                    skyIdx = SKY_STEPS + si + 1
+                -- ed < 0: one side of eRow + ndcX eR = 0.
+                local h0, h1 = 0, lastCol
+                if eR > 0 then
+                    h1 = col(-eRow / eR, true)
+                elseif eR < 0 then
+                    h0 = col(-eRow / eR, false)
+                elseif eRow >= 0 then
+                    h0, h1 = 1, 0
                 end
-                local colour = skyLut[skyIdx]
-                local plainSky = true
-                if stars then
-                    local ndcX = ndcXs[x + 1]
-                    local invLen = buffer.readf32(invLenBuf, o)
-                    local dX = (fx + ndcX * rx + ndcY * ux) * invLen
-                    local dY = (fy + ndcX * ry + ndcY * uy) * invLen
-                    local dZ = (fz + ndcX * rz + ndcY * uz) * invLen
-                    local hx = math.floor(dX * 90) * 73856093
-                    local hy = math.floor(dY * 90) * 19349663
-                    local hz = math.floor(dZ * 90) * 83492791
-                    local hsh =
-                        bit32.bxor(bit32.bxor(hx % 4294967296, hy % 4294967296), hz % 4294967296)
-                    if hsh % 211 == 0 then
-                        local st = 255 * (1 - atmo / 0.6)
-                        local cr, cg, cb =
-                            colour % 256, (colour // 256) % 256, (colour // 65536) % 256
-                        colour = rgb(math.max(cr, st), math.max(cg, st), math.max(cb, st * 0.92))
-                        plainSky = false
+                if skyT <= 0 then
+                    sk0, sk1 = h0, h1
+                else
+                    sk0, sk1, sk2, sk3 =
+                        quadSpans(skyT - eR * eR, -2 * eRow * eR, skyT * c - eRow * eRow)
+                    sk0, sk1 = math.max(sk0, h0), math.min(sk1, h1)
+                    sk2, sk3 = math.max(sk2, h0), math.min(sk3, h1)
+                end
+            end
+            local gndOn, skyOn = gd0 <= gd1 or gd2 <= gd3, sk0 <= sk1 or sk2 <= sk3
+            local rowO = (y - t.rowOff) * rowBytes
+            local skyPrevX = -2
+            -- The sun's glow and the halo reach only these columns; the rest of the sky is plain.
+            local from, to = W, -1
+            if sunInRow then
+                if glowCos > 0.05 then
+                    -- sunDot > glowCos, as a quadratic in ndcX like the halo's (a little looser).
+                    local g2 = glowCos * glowCos * 0.9999
+                    local a1, b1, a2, b2 = quadSpans(
+                        g2 - rL * rL,
+                        -2 * sunRow * rL,
+                        g2 * (1 + ndcY * ndcY) - sunRow * sunRow
+                    )
+                    if a1 <= b1 then
+                        from, to = a1, b1
+                    end
+                    if a2 <= b2 then
+                        from, to = math.min(from, a2), math.max(to, b2)
+                    end
+                else
+                    from, to = 0, lastX
+                end
+            end
+            if sk0 <= sk1 then
+                from, to = math.min(from, sk0), math.max(to, sk1)
+            end
+            if sk2 <= sk3 then
+                from, to = math.min(from, sk2), math.max(to, sk3)
+            end
+            -- Whole pixel pairs.
+            from -= from % 2
+            to += 1 - to % 2
+            for r = 1, nRuns * 3, 3 do
+                local whole = runs[r + 2] == 1
+                local x0, x1 = runs[r], runs[r + 1]
+                if whole then
+                    if from > x1 or to < x0 then
+                        skyRow(rowO, x0, x1, ndcY, upRow)
+                        continue
+                    end
+                    if x0 < from then
+                        skyRow(rowO, x0, from - 1, ndcY, upRow)
+                        x0 = from
+                    end
+                    if x1 > to then
+                        skyRow(rowO, to + 1, x1, ndcY, upRow)
+                        x1 = to
                     end
                 end
-                local sunDot = if sunInRow
-                    then (sunRow + ndcXs[x + 1] * rL) * buffer.readf32(invLenBuf, o)
-                    else -2
-                if sunInRow and sunDot > glowCos then
-                    if sunDot > sunCos then
-                        local edge = (sunDot - sunCos) / math.max(1 - sunCos, 1e-6)
-                        colour = if edge < 0.12 then rgb(24, 18, 10) else rgb(255, 236, 150)
-                        plainSky = false
-                    else
-                        local cov = (sunDot - glowCos) / (sunCos - glowCos)
-                        local dot = if cel then 0.125 else buffer.readf32(dotBuf, o)
-                        if dot < cov * cov * 0.25 then
-                            colour = rgb(255, 214, 110)
+                for x = x0, x1 do
+                    local o = rowO + x * 4
+                    if not whole and buffer.readf32(iwBuf, o) > 0 then
+                        continue
+                    end
+                    -- Gradient and haze density are sampled on even pixels (the dots stay per pixel).
+                    if bit32.band(x, 1) == 0 or skyPrevX ~= x - 1 then
+                        local upness = (upRow + ndcXs[x + 1] * rU) * buffer.readf32(invLenBuf, o)
+                        skySi = if upness > 0 then math.floor(upness * skyMax) else 0
+                        skyHaze = if haze and upness < 0.35
+                            then (0.35 - (if upness > 0 then upness else 0))
+                                * 1.5714
+                                * 0.55
+                                * atmo
+                                * 0.318
+                            else -1
+                        skyPrevX = x
+                    end
+                    local si = skySi
+                    local skyIdx = (if si > skyMax then skyMax else si) + 1
+                    if skyHaze > 0 and buffer.readf32(dotBuf, o) < skyHaze then
+                        skyIdx = SKY_STEPS + si + 1
+                    end
+                    local colour = skyLut[skyIdx]
+                    local plainSky = true
+                    if stars then
+                        local ndcX, invLen = ndcXs[x + 1], buffer.readf32(invLenBuf, o)
+                        local cx = (fx + ndcX * rx + ndcY * ux) * invLen * 90 // 1
+                        local cy = (fy + ndcX * ry + ndcY * uy) * invLen * 90 // 1
+                        local cz = (fz + ndcX * rz + ndcY * uz) * invLen * 90 // 1
+                        if cx ~= starX or cy ~= starY or cz ~= starZ then
+                            starX, starY, starZ, star = cx, cy, cz, isStar(cx, cy, cz)
+                        end
+                        if star then
+                            colour = starOver(colour)
                             plainSky = false
-                        elseif
-                            misOn
-                            and not cel
-                            and x >= 2
-                            and buffer.readf32(dotBuf, o - 8) < cov * cov * 0.25
-                        then
-                            -- The glow's dot plate printed 2 px right, in its complement.
-                            local cr, cg, cb =
-                                colour % 256, (colour // 256) % 256, (colour // 65536) % 256
-                            colour = rgb(
-                                plateMix(
-                                    cr,
-                                    cg,
-                                    cb,
-                                    SUN_PLATE_R,
-                                    SUN_PLATE_G,
-                                    SUN_PLATE_B,
-                                    PLATE_GHOST_K * strength
+                        end
+                    end
+                    local sunDot = if sunInRow
+                        then (sunRow + ndcXs[x + 1] * rL) * buffer.readf32(invLenBuf, o)
+                        else -2
+                    if sunInRow and sunDot > glowCos then
+                        if sunDot > sunCos then
+                            local edge = (sunDot - sunCos) / math.max(1 - sunCos, 1e-6)
+                            colour = if edge < 0.12 then rgb(24, 18, 10) else rgb(255, 236, 150)
+                            plainSky = false
+                        else
+                            local cov = (sunDot - glowCos) / (sunCos - glowCos)
+                            local dot = if cel then 0.125 else buffer.readf32(dotBuf, o)
+                            if dot < cov * cov * 0.25 then
+                                colour = rgb(255, 214, 110)
+                                plainSky = false
+                            elseif
+                                misOn
+                                and not cel
+                                and x >= 2
+                                and buffer.readf32(dotBuf, o - 8) < cov * cov * 0.25
+                            then
+                                -- The glow's dot plate printed 2 px right, in its complement.
+                                local cr, cg, cb =
+                                    colour % 256, (colour // 256) % 256, (colour // 65536) % 256
+                                colour = rgb(
+                                    plateMix(
+                                        cr,
+                                        cg,
+                                        cb,
+                                        SUN_PLATE_R,
+                                        SUN_PLATE_G,
+                                        SUN_PLATE_B,
+                                        PLATE_GHOST_K * strength
+                                    )
                                 )
-                            )
-                            plainSky = false
+                                plainSky = false
+                            end
                         end
                     end
-                end
-                if skyOn and ((x >= sk0 and x <= sk1) or (x >= sk2 and x <= sk3)) then
-                    -- Strength is sampled on even pixels (a smooth glow), like the sky gradient.
-                    if bit32.band(x, 1) == 0 or haloSkyX ~= x - 1 then
-                        haloSkyX = x
-                        haloSkyLvl = 0
-                        -- Closest approach of the view ray to the core: b^2 = |e|^2 - (e.d)^2.
-                        local invLen = buffer.readf32(invLenBuf, o)
-                        local ed = (eRow + ndcXs[x + 1] * eR) * invLen
-                        local b2 = eE - ed * ed
-                        if ed < 0 and b2 < RA2 then
-                            local b = math.sqrt(b2)
-                            local k = (RA - b) * shellInv
-                            k = if k > 1 then 1 else k * (0.35 + 0.65 * k)
-                            -- Day side of the shell at the closest point (e - d (e.d)).
-                            local ndcX = ndcXs[x + 1]
-                            local cx = ex - (fx + ndcX * rx + ndcY * ux) * invLen * ed
-                            local cy = ey - (fy + ndcX * ry + ndcY * uy) * invLen * ed
-                            local cz = ez - (fz + ndcX * rz + ndcY * uz) * invLen * ed
-                            local day = (cx * lx + cy * ly + cz * lz) / math.max(b, 1e-3)
-                            k *= haloK * (0.3 + 0.7 * math.clamp(day + 0.35, 0, 1))
-                            haloSkyLvl = math.floor(k * HALO_LEVELS)
+                    if skyOn and ((x >= sk0 and x <= sk1) or (x >= sk2 and x <= sk3)) then
+                        -- Strength is sampled on even pixels (a smooth glow), like the sky gradient.
+                        if bit32.band(x, 1) == 0 or haloSkyX ~= x - 1 then
+                            haloSkyX = x
+                            haloSkyLvl = 0
+                            -- Closest approach of the view ray to the core: b^2 = |e|^2 - (e.d)^2.
+                            local invLen = buffer.readf32(invLenBuf, o)
+                            local ed = (eRow + ndcXs[x + 1] * eR) * invLen
+                            local b2 = eE - ed * ed
+                            if ed < 0 and b2 < RA2 then
+                                local b = math.sqrt(b2)
+                                local k = (RA - b) * shellInv
+                                k = if k > 1 then 1 else k * (0.35 + 0.65 * k)
+                                -- Day side of the shell at the closest point (e - d (e.d)).
+                                local ndcX = ndcXs[x + 1]
+                                local cx = ex - (fx + ndcX * rx + ndcY * ux) * invLen * ed
+                                local cy = ey - (fy + ndcX * ry + ndcY * uy) * invLen * ed
+                                local cz = ez - (fz + ndcX * rz + ndcY * uz) * invLen * ed
+                                local day = (cx * lx + cy * ly + cz * lz) / math.max(b, 1e-3)
+                                k *= haloK * (0.3 + 0.7 * math.clamp(day + 0.35, 0, 1))
+                                haloSkyLvl = math.floor(k * HALO_LEVELS)
+                            end
                         end
-                    end
-                    local lvl = haloSkyLvl
-                    do
-                        if lvl > 0 then
-                            if plainSky then
-                                local hk = -(skyIdx * 32 + lvl)
-                                if hk ~= memoKey then
-                                    local c = haloCache[hk]
-                                    if not c then
-                                        c = blendHalo(colour, lvl / HALO_LEVELS)
-                                        haloCache[hk] = c
+                        local lvl = haloSkyLvl
+                        do
+                            if lvl > 0 then
+                                if plainSky then
+                                    local hk = -(skyIdx * 32 + lvl)
+                                    if hk ~= memoKey then
+                                        local c = haloCache[hk]
+                                        if not c then
+                                            c = blendHalo(colour, lvl / HALO_LEVELS)
+                                            haloCache[hk] = c
+                                        end
+                                        memoKey, memoColour = hk, c
                                     end
-                                    memoKey, memoColour = hk, c
+                                    colour = memoColour
+                                else
+                                    colour = blendHalo(colour, lvl / HALO_LEVELS)
                                 end
-                                colour = memoColour
-                            else
-                                colour = blendHalo(colour, lvl / HALO_LEVELS)
                             end
                         end
                     end
-                end
-                buffer.writeu32(out, o, colour)
-                o += 4
-                continue
-            end
-
-            local attr = buffer.readu32(attrBuf, o)
-            local l = bit32.extract(attr, 8, 8)
-
-            if anyShadow then
-                local m = buffer.readu8(shadowMask, x)
-                if m ~= 0 then
-                    if m == 1 and not oddRow then
-                        l = 0
-                    elseif l > 5 then
-                        -- Inherited from the sampled pixel: only onto the same surface.
-                        local so = o - bit32.band(x, 1) * 4 - (if oddRow then rowBytes else 0)
-                        local siw = buffer.readf32(iwBuf, so)
-                        if
-                            bit32.rshift(buffer.readu32(attrBuf, so), 19)
-                                == bit32.rshift(attr, 19)
-                            and siw > iwv * 0.8
-                            and siw < iwv * 1.25
-                        then
-                            l = 0
-                        end
-                    end
+                    buffer.writeu32(out, o, colour)
                 end
             end
-
-            local shade = buffer.readu8(shadeLut, buffer.readu32(patternBuf, o) + l)
-            if shade >= CODE_CONTOUR * 4 then
-                -- Contour tier: on where the pixel lies on its triangle's bucket lines.
-                shade += bit32.extract(
-                    buffer.readu8(contourBuf, o // 4),
-                    bit32.extract(attr, 16, 3)
-                ) * 4
+            if gndOn then
+                veilRow(eRow, rowO, gd0, gd1)
+                veilRow(eRow, rowO, gd2, gd3)
             end
-
-            local bucket = math.min(math.floor(bucketInv / iwv), lastBucket)
-            local slot = bucket * inks + buffer.readu8(inkRowMask, x)
-            local ci = (slot * nm + buffer.readu8(attrBuf, o + misOff)) * codes4 + shade
-            local colour = buffer.readu32(colours, ci)
-            if
-                gndOn
-                and bit32.rshift(attr, 19) == 1
-                and ((x >= gd0 and x <= gd1) or (x >= gd2 and x <= gd3))
-            then
-                -- Thicker veil toward the limb, where the line of sight crosses more air.
-                if bit32.band(x, 1) == 0 or haloGndX ~= x - 1 then
-                    haloGndX = x
-                    local invLen = buffer.readf32(invLenBuf, o)
-                    local ed = (eRow + ndcXs[x + 1] * eR) * invLen
-                    local q = (eE - ed * ed - limbB2) * limbInv
-                    haloGndLvl = if q > 0 then math.floor(haloK * 0.42 * q * q * HALO_LEVELS) else 0
-                end
-                local lvl = haloGndLvl
-                do
-                    if lvl > 0 then
-                        local hk = ci * 32 + lvl
-                        if hk ~= memoKey then
-                            local c = haloCache[hk]
-                            if not c then
-                                c = blendHalo(colour, lvl / HALO_LEVELS)
-                                haloCache[hk] = c
-                            end
-                            memoKey, memoColour = hk, c
-                        end
-                        colour = memoColour
-                    end
-                end
-            end
-            buffer.writeu32(out, o, colour)
-            o += 4
-        end
-        if misAt >= 0 then
-            buffer.writeu32(attrBuf, misAt, misSaved0)
-            buffer.writeu32(attrBuf, misAt + 4, misSaved1)
         end
     end
 

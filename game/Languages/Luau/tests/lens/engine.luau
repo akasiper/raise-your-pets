@@ -1,3 +1,5 @@
+-- The host freezes its globals; tests replace some of these functions.
+local LUMINA = table.clone(LUMINA)
 -- A small Roblox around the real relay and the real clients: virtual time, tasks, remotes over a
 -- late and lossy link, and HttpService answering from Lumina's tick server (LUMINA, see lumina/).
 local START = 1798500000000 -- unix ms at virtual time 0
@@ -85,12 +87,20 @@ local function encodeJson(v)
 end
 
 local function attributes(o)
-    local values = {}
+    local values, signals = {}, {}
     function o.GetAttribute(_, k)
         return values[k]
     end
     function o.SetAttribute(_, k, v)
+        local changed = values[k] ~= v
         values[k] = v
+        if changed and signals[k] then
+            signals[k].fire()
+        end
+    end
+    function o.GetAttributeChangedSignal(_, k)
+        signals[k] = signals[k] or signal()
+        return signals[k]
     end
     return o
 end
@@ -104,7 +114,9 @@ local function copy(v)
     return if type(v) == "table" then table.clone(v) else v
 end
 
--- opts: http { rtt, jitter, loss }, routes (Lumina's real ones; keep real time then), schema, socket (Studio's web stream), settings.
+-- opts: http { rtt, jitter, loss, slow, rate }, routes (Lumina's real ones; keep real time then), schema, socket (Studio's web stream), settings.
+-- With `slow`, answers take that many times the time Lumina really worked on them and share a pipe of
+-- `rate` bytes per second: one after the other, or with `fair` ticks and terrain get half each. A client's link may have a `rate` too.
 -- `server.tap(name, buffer)` sees every packet between the server and the clients.
 local function newServer(opts)
     -- One server at a time: the last one's tasks and packets end here.
@@ -118,10 +130,35 @@ local function newServer(opts)
         httpDown = 0,
         httpBroken = false,
         oversized = 0,
+        ticks = 0, -- tick POSTs answered, the time they took together and the longest
+        tickTook = 0,
+        tickWorst = 0,
+        ran = 0, -- when the client code that runs now began
         heartbeat = signal(),
         removing = signal(),
     }
     local http = opts.http or { rtt = 0.03, jitter = 0.01, loss = 0 }
+    -- How much later an answer leaves: Lumina's work on one core, which posts without inputs share
+    -- with the ticks, then its turn in the pipe back.
+    local workAt, pipeAt = 0, 0
+    local function leaves(body, answer, seconds)
+        if not http.slow then
+            return 0
+        end
+        local at = seconds * http.slow
+        local tick = string.sub(body, 13, 13) == "c" -- 0x70 comes first
+        if tick then
+            at = clock + (if workAt > clock then at * 2 else at)
+            if http.fair then
+                return at - clock + #answer / http.rate * (if pipeAt > at then 2 else 1)
+            end
+        else
+            at += math.max(clock, workAt)
+            workAt = at
+        end
+        pipeAt = math.max(pipeAt, at) + #answer / http.rate
+        return pipeAt - clock
+    end
 
     local HttpService = {}
     function HttpService.JSONEncode(_, v)
@@ -136,6 +173,7 @@ local function newServer(opts)
             http.rtt / 2 + math.random() * http.jitter, http.rtt / 2 + math.random() * http.jitter
         local answer
         after(out, function()
+            local held = 0
             if server.httpBroken or math.random() < http.loss then
                 server.failedPosts += 1
                 after(back, function()
@@ -158,10 +196,25 @@ local function newServer(opts)
             else
                 server.posts += 1
                 server.httpUp += #req.Body
+                local before = LUMINA.terraforms()
+                local from = os.clock()
                 answer = LUMINA.frame(req.Body, START + clock * 1000)
                 server.httpDown += #answer
+                held = leaves(req.Body, answer, os.clock() - from)
+                if string.sub(req.Body, 13, 13) == "c" then
+                    local took = out + held + back
+                    server.ticks += 1
+                    server.tickTook += took
+                    server.tickWorst = math.max(server.tickWorst, took)
+                end
+                -- Lumina did it, but nobody hears of it.
+                if server.loseTerraform and LUMINA.terraforms() > before then
+                    server.loseTerraform = false
+                    server.failedPosts += 1
+                    answer = nil
+                end
             end
-            after(back, function()
+            after(held + back, function()
                 resume(co, answer)
             end)
         end)
@@ -222,8 +275,13 @@ local function newServer(opts)
             return
         end
         local link = client.link
+        local queued = 0
+        if link.rate and not up then
+            client.pipeAt = math.max(client.pipeAt or 0, clock) + bytes / link.rate
+            queued = client.pipeAt - clock
+        end
         local function late()
-            return link.rtt / 2 + math.random() * link.jitter
+            return queued + link.rtt / 2 + math.random() * link.jitter
         end
         if not reliable then
             if not link.down and math.random() >= link.loss then
@@ -254,6 +312,11 @@ local function newServer(opts)
                 r.byClient[client] = {
                     OnClientEvent = inbox,
                     FireServer = function(_, ...)
+                        if client.sent then
+                            -- A replayed client (frames.luau): nobody listens.
+                            table.insert(client.sent, (...))
+                            return
+                        end
                         local args = table.pack(...)
                         carry(client, r.Name, reliable, true, args, function()
                             if not client.left then
@@ -269,7 +332,11 @@ local function newServer(opts)
             local client = player.client
             local args = table.pack(...)
             carry(client, r.Name, reliable, false, args, function()
+                if client.tape then
+                    table.insert(client.tape, { at = clock, name = r.Name, args = args })
+                end
                 local from = os.clock()
+                server.ran = from
                 r.view(client).OnClientEvent.fire(table.unpack(args, 1, args.n))
                 client.cost[r.Name] = (client.cost[r.Name] or 0) + os.clock() - from
             end)
@@ -333,7 +400,8 @@ local function newServer(opts)
     workspace:SetAttribute("PlanetSeed", 7)
     local RunService = { Heartbeat = server.heartbeat }
 
-    local function environment(services, name)
+    -- With `opts.cpu` a client's clock also moves while its code runs, times that factor.
+    local function environment(services, name, cpu)
         return {
             game = {
                 JobId = "6f1d2c1e-" .. tostring(opts.job or 1),
@@ -345,13 +413,14 @@ local function newServer(opts)
             task = task,
             os = {
                 clock = function()
-                    return clock
+                    return clock + (if cpu then (os.clock() - server.ran) * cpu else 0)
                 end,
             },
             warn = function(...)
                 table.insert(server.warnings, name .. ": " .. table.concat({ ... }, " "))
             end,
             Instance = { new = instance },
+            Enum = Enum,
         }
     end
 
@@ -370,13 +439,14 @@ local function newServer(opts)
         after(FRAME, beat)
     end
 
-    function server.join(userId, link)
+    function server.join(userId, link, modules, wrap)
         local client =
             { link = link, bytes = {}, cost = {}, upAt = 0, downAt = 0, frameCost = 0, frames = 0 }
         client.player = attributes({ UserId = userId, Parent = Players, client = client })
         table.insert(server.clients, client)
         local seen = attributes({})
         seen.GetAttribute = storage.GetAttribute
+        seen.GetAttributeChangedSignal = storage.GetAttributeChangedSignal
         function seen.WaitForChild(_, name)
             local folder = storage:FindFirstChild(name)
             if not folder then
@@ -388,12 +458,16 @@ local function newServer(opts)
                 end,
             }
         end
-        client.lens = realm(environment({
-            HttpService = HttpService,
-            Players = { LocalPlayer = client.player },
-            RunService = RunService,
-            ReplicatedStorage = seen,
-        }, "client " .. userId))
+        client.lens = realm(
+            environment({
+                HttpService = HttpService,
+                Players = { LocalPlayer = client.player },
+                RunService = RunService,
+                ReplicatedStorage = seen,
+            }, "client " .. userId, opts.cpu),
+            modules,
+            wrap
+        )
         client.Client = client.lens("LensStream/Client")
         client.world = client.lens("LensRenderer/StreamWorld").new()
         return client
@@ -420,6 +494,7 @@ local function playFrames(server, seconds, control, each)
         advance(clock + FRAME)
         for _, client in server.clients do
             local keys, from = control(client) or idle(), os.clock()
+            server.ran = from
             client.world:sendInput(keys, FRAME)
             client.world:frame()
             client.frameCost += os.clock() - from

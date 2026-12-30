@@ -29,6 +29,8 @@ local SAME_BALL_NEAR = 1e-4
 local MOST_HOLD = 127 / 30
 -- Corrections up to SNAP units are blended out at BLEND per second; larger ones jump.
 local SNAP, SNAP_TURN, BLEND = 8, 1.2, 12
+-- After this many seconds nothing is left of a correction (below 1e-6 m and rad).
+local BLENDED = 1.5
 
 local ON_SHIP, GROUNDED, BOOSTING, SHIFT_LOCK = 4, 1, 8, 16
 local ESCAPING, ESCAPED, UP_LOCKED, HAS_SHIP, RESTING, TELEPORT = 32, 64, 512, 1024, 2048, 32768
@@ -43,7 +45,16 @@ function Predictor.new(terrain: any): any
         terrain = terrain,
         ring = Ring.new(Predictor.RING),
         state = state,
+        -- One tick on from `state` with the input `live`, on ground `aheadGen`: what is drawn toward,
+        -- and the next state itself when the tick comes with that same input. `landed`: it did, so
+        -- `to` is already the view of `state`.
         ahead = table.clone(state),
+        guessed = false,
+        landed = false,
+        -- The states in the ring from tick `pathFrom` on were stepped on the ground `pathGen`.
+        pathGen = -1,
+        pathFrom = 0,
+        aheadGen = 0,
         work = table.clone(state),
         input = Ring.blankInput(),
         motion = {},
@@ -65,6 +76,8 @@ function Predictor.new(terrain: any): any
         errX = 0,
         errY = 0,
         errZ = 0,
+        -- Seconds until `turn`, `shipErr` and `shipTurn` are blended out; 0 = they are nothing.
+        blending = 0,
         turn = CFrame.identity,
         shipErr = Vector3.zero,
         shipTurn = CFrame.identity,
@@ -72,8 +85,65 @@ function Predictor.new(terrain: any): any
     }
 end
 
+-- Whether two inputs move the player the same way.
+local function sameInput(a: Ring.Input, b: Ring.Input): boolean
+    return a.yaw == b.yaw
+        and a.pitch == b.pitch
+        and a.moveX == b.moveX
+        and a.moveZ == b.moveZ
+        and a.jump == b.jump
+        and a.interact == b.interact
+        and a.boost == b.boost
+        and a.shiftLock == b.shiftLock
+        and a.zoom == b.zoom
+        and a.ascend == b.ascend
+        and a.roll == b.roll
+        and a.rollSens == b.rollSens
+        and a.gear == b.gear
+end
+
+local function copyInput(from: Ring.Input, to: Ring.Input)
+    to.yaw = from.yaw
+    to.pitch = from.pitch
+    to.moveX = from.moveX
+    to.moveZ = from.moveZ
+    to.jump = from.jump
+    to.interact = from.interact
+    to.boost = from.boost
+    to.shiftLock = from.shiftLock
+    to.zoom = from.zoom
+    to.ascend = from.ascend
+    to.roll = from.roll
+    to.rollSens = from.rollSens
+    to.gear = from.gear
+end
+
+-- `ahead` and its view: the tick after `p.tick` with the input `p.live`.
+local function guess(p: any)
+    Ring.copyState(p.state, p.ahead)
+    Motion.step(p.ahead, p.terrain, Motion.input(p.live, p.motion), TICK)
+    View.write(p.ahead, p.terrain, p.to)
+    p.guessed, p.landed, p.aheadGen = true, false, p.terrain.gen
+end
+
 local function advance(p: any, tick: number, input: Ring.Input)
-    Motion.step(p.state, p.terrain, Motion.input(input, p.motion), TICK)
+    if
+        p.guessed
+        and tick == p.tick + 1
+        and p.aheadGen == p.terrain.gen
+        and sameInput(input, p.live)
+    then
+        -- Drawn already: the same step from the same state.
+        p.state, p.ahead = p.ahead, p.state
+        p.landed = true
+    else
+        Motion.step(p.state, p.terrain, Motion.input(input, p.motion), TICK)
+        p.landed = false
+    end
+    p.guessed = false
+    if p.pathGen ~= p.terrain.gen then
+        p.pathGen, p.pathFrom = p.terrain.gen, tick
+    end
     Ring.saveState(p.ring, tick, p.state)
     Ring.saveInput(p.ring, tick, input)
     p.tick = tick
@@ -335,12 +405,20 @@ end
 
 local function replay(p: any, from: number)
     local s, ring = p.state, p.ring
+    local gen = p.terrain.gen
+    local same = if p.pathGen == gen then p.pathFrom else math.huge
+    p.pathGen, p.pathFrom = gen, math.min(same, from)
     -- Without an acknowledgement yet `from` is far in the past: the ring holds all there is.
     for tick = math.max(from, p.tick - Predictor.RING + 1), p.tick do
         if Ring.loadInput(ring, tick, p.input) then
             Motion.step(s, p.terrain, Motion.input(p.input, p.motion), TICK)
-            Ring.saveState(ring, tick, s)
             p.stats.replayed += 1
+            if tick + 1 >= same and Ring.isState(ring, tick, s) then
+                -- Back on the old path, and the ground is still the same: the rest of it stands.
+                Ring.loadState(ring, p.tick, s)
+                return
+            end
+            Ring.saveState(ring, tick, s)
         end
     end
 end
@@ -356,9 +434,7 @@ local function absorb(p: any, snap: boolean)
     local shipPos, shipRot = before.ship.pos, before.ship.rot
     local at = if p.stale then 0 else p.at
     View.write(p.state, p.terrain, p.from)
-    Ring.copyState(p.state, p.ahead)
-    Motion.step(p.ahead, p.terrain, Motion.input(p.live, p.motion), TICK)
-    View.write(p.ahead, p.terrain, p.to)
+    guess(p)
     View.mix(p.from, p.to, at, before)
     p.fromAt, p.at, p.stale, p.drawnTick = 0, at, false, p.tick
     local ex, ey, ez = p.errX + bx - before.x, p.errY + by - before.y, p.errZ + bz - before.z
@@ -368,11 +444,11 @@ local function absorb(p: any, snap: boolean)
     local shipTurn = p.shipTurn * shipRot * before.ship.rot:Inverse()
     if snap or size > SNAP or shipErr.Magnitude > SNAP then
         p.errX, p.errY, p.errZ, p.turn = 0, 0, 0, CFrame.identity
-        p.shipErr, p.shipTurn = Vector3.zero, CFrame.identity
+        p.shipErr, p.shipTurn, p.blending = Vector3.zero, CFrame.identity, 0
         p.stats.snaps += 1
         return
     end
-    p.errX, p.errY, p.errZ, p.shipErr = ex, ey, ez, shipErr
+    p.errX, p.errY, p.errZ, p.shipErr, p.blending = ex, ey, ez, shipErr, BLENDED
     local _, angle = turn:ToAxisAngle()
     p.turn = if abs(angle) > SNAP_TURN then CFrame.identity else turn
     _, angle = shipTurn:ToAxisAngle()
@@ -405,6 +481,7 @@ function Predictor.confirm(p: any, a: any): boolean
         return false
     end
     p.work, p.state = p.state, s
+    p.guessed, p.landed = false, false
     if ack > p.tick then
         p.tick = ack
     end
@@ -432,25 +509,10 @@ function Predictor.reset(p: any, a: any, tick: number)
     adoptBall(p.state, a)
     p.tick, p.acked, p.serverTick = tick, a.ackInput, a.tick
     p.errX, p.errY, p.errZ, p.turn = 0, 0, 0, CFrame.identity
-    p.shipErr, p.shipTurn = Vector3.zero, CFrame.identity
+    p.shipErr, p.shipTurn, p.blending = Vector3.zero, CFrame.identity, 0
     p.drawn, p.stale, p.started = false, true, false
+    p.guessed, p.landed = false, false
 end
-
-local LIVE = {
-    "moveX",
-    "moveZ",
-    "ascend",
-    "roll",
-    "rollSens",
-    "gear",
-    "zoom",
-    "yaw",
-    "pitch",
-    "jump",
-    "interact",
-    "boost",
-    "shiftLock",
-}
 
 -- The pose to draw `at` (0..1) of the way through the tick after `p.tick`, with the input as it
 -- is right now. `dt` = seconds since the last frame. The returned view is reused every frame.
@@ -461,11 +523,9 @@ function Predictor.frame(p: any, live: Ring.Input, at: number, dt: number): View
         p.live = seen
     end
     local fresh = p.stale or not p.drawn
-    for _, k in LIVE do
-        if seen[k] ~= live[k] then
-            seen[k] = live[k]
-            fresh = true
-        end
+    if not sameInput(seen, live) then
+        copyInput(live, seen)
+        fresh = true
     end
     local base = p.base
     if fresh then
@@ -476,8 +536,13 @@ function Predictor.frame(p: any, live: Ring.Input, at: number, dt: number): View
             p.fromAt = math.min(p.at, at)
         else
             local to = p.to
-            View.write(p.state, p.terrain, p.from)
             p.fromAt = 0
+            if p.landed and p.aheadGen == p.terrain.gen and p.tick == p.drawnTick + 1 then
+                -- What was drawn toward is where the tick ended.
+                p.from, p.to = to, p.from
+            else
+                View.write(p.state, p.terrain, p.from)
+            end
             if p.drawn and p.tick == p.drawnTick + 1 then
                 -- The tick ended with another input than the one drawn toward: blend that out.
                 p.errX += to.x - p.from.x
@@ -486,9 +551,7 @@ function Predictor.frame(p: any, live: Ring.Input, at: number, dt: number): View
             end
             p.drawnTick = p.tick
         end
-        Ring.copyState(p.state, p.ahead)
-        Motion.step(p.ahead, p.terrain, Motion.input(live, p.motion), TICK)
-        View.write(p.ahead, p.terrain, p.to)
+        guess(p)
         p.stale, p.drawn = false, true
     end
     p.at = at
@@ -499,18 +562,21 @@ function Predictor.frame(p: any, live: Ring.Input, at: number, dt: number): View
     p.errX *= keep
     p.errY *= keep
     p.errZ *= keep
-    p.turn = UNTURNED:Lerp(p.turn, keep)
-    p.shipErr *= keep
-    p.shipTurn = UNTURNED:Lerp(p.shipTurn, keep)
     local out = p.shown
-    View.copy(base, out)
-    out.x += p.errX
-    out.y += p.errY
-    out.z += p.errZ
-    out.pos = Vector3.new(out.x, out.y, out.z)
-    out.rot = p.turn * out.rot
-    out.ship.pos += p.shipErr
-    out.ship.rot = p.shipTurn * out.ship.rot
+    View.shift(base, p.errX, p.errY, p.errZ, out)
+    if p.blending > 0 then
+        p.blending -= dt
+        if p.blending > 0 then
+            p.turn = UNTURNED:Lerp(p.turn, keep)
+            p.shipErr *= keep
+            p.shipTurn = UNTURNED:Lerp(p.shipTurn, keep)
+            out.rot = p.turn * out.rot
+            out.ship.pos += p.shipErr
+            out.ship.rot = p.shipTurn * out.ship.rot
+        else
+            p.turn, p.shipErr, p.shipTurn = CFrame.identity, Vector3.zero, CFrame.identity
+        end
+    end
     return out
 end
 

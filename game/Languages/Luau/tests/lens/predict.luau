@@ -148,3 +148,55 @@ for _, set in fixture.samples do
     end
 end
 print(`terrain samples, largest difference {largest}`)
+
+-- Falls at any speed onto natural, built and dug ground, then two seconds of walking with a jump:
+-- the same tick of landing and the same end as Lumina, and never inside the ground.
+local falls, apart, inside = 0, 0, 0
+for _, set in fixture.drops do
+    local t = Field.new(set.planet)
+    t.props = false
+    local cells = {}
+    for _, e in set.edits do
+        for _, v in e do
+            table.insert(cells, v)
+        end
+    end
+    t.confirmCells(cells, true)
+    local name = `drops.{set.planet.planet_radius}`
+    for n, drop in set.drops do
+        local pos, vel, steer, ticks, endPos, endVel, stands = table.unpack(drop)
+        local s = Motion.spawn(t)
+        s.px, s.py, s.pz = pos[1], pos[2], pos[3]
+        s.vx, s.vy, s.vz = vel[1], vel[2], vel[3]
+        local r = math.sqrt(s.px * s.px + s.py * s.py + s.pz * s.pz)
+        s.upX, s.upY, s.upZ = s.px / r, s.py / r, s.pz / r
+        s.radX, s.radY, s.radZ = s.upX, s.upY, s.upZ
+        s.upLocked, s.grounded, s.standR = true, false, 0
+        local i = Motion.input(Sim.input(), {})
+        local fell = 0
+        local function step(moveZ, jump)
+            i.moveZ, i.jump = moveZ, jump
+            Motion.step(s, t, i, Motion.TICK)
+            if t.density(s.px, s.py, s.pz) >= Field.SURFACE then
+                inside += 1
+            end
+        end
+        while not s.grounded and fell < 600 do
+            step(steer, false)
+            fell += 1
+        end
+        check(`{name} {n} lands`, fell == ticks, `after {fell} ticks, want {ticks}`)
+        for k = 0, 59 do
+            step(1, k == 30)
+        end
+        local off = 0
+        for k, v in { s.px, s.py, s.pz, s.vx, s.vy, s.vz } do
+            off = math.max(off, math.abs(v - (if k > 3 then endVel[k - 3] else endPos[k])))
+        end
+        apart = math.max(apart, off)
+        falls += 1
+        check(`{name} {n} ends`, off <= TOLERANCE and s.grounded == stands, `{off} away`)
+    end
+end
+check("nobody is ever inside the ground", inside == 0, `{inside} ticks`)
+print(`{falls} falls, largest difference {apart}, ticks inside the ground {inside}`)

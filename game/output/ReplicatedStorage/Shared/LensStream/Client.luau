@@ -17,6 +17,7 @@ local Peers = require(script.Parent.Peers)
 local Prediction = require(script.Parent.Prediction)
 local Sim = require(script.Parent.Sim)
 local TerrainDecode = require(script.Parent.TerrainDecode)
+local TerrainIntake = require(script.Parent.TerrainIntake)
 local Wire = require(script.Parent.Wire)
 
 local Client = {}
@@ -30,6 +31,7 @@ export type Terrain = {
     wantedList: { any }?,
     farMode: boolean,
     complete: number,
+    changes: number, -- counts what may change which wanted chunks are here
 }
 
 local BALL = 3
@@ -44,10 +46,12 @@ local terrain: Terrain = {
     radius = 0,
     farMode = false,
     complete = 0,
+    changes = 0,
 }
 local prediction = Prediction.new()
 local peers = Peers.new()
 local clock = Clock.new()
+local intake = TerrainIntake.new()
 local meshes: { [number]: Fx.MeshDef } = {}
 local props: { [number]: Fx.PropDef } = {}
 local particleDefs: { [number]: any } = {}
@@ -60,7 +64,12 @@ local newestTick: number? = nil
 local inputRemote: UnreliableRemoteEvent? = nil
 local settingsRemote: RemoteEvent? = nil
 local terraformRemote: RemoteEvent? = nil
+local meshRemote: RemoteEvent? = nil
 local started = false
+-- This player's terraforms Lumina's meshes do not show yet, oldest first, and Lumina's own version of
+-- every chunk they changed on this screen (LensPredict.Dent).
+local strokes: { { id: number, at: number, stroke: any } } = {}
+local originals: { [string]: any } = {}
 local lastView: any, lastTick: number? = nil, nil
 local lastAt: number? = nil
 
@@ -111,10 +120,43 @@ local function onSnapshot(b: buffer, o: number, now: number)
     Prediction.receive(prediction, s, now)
 end
 
+-- Lumina's mesh of a chunk, with the strokes it does not show yet.
+local function show(key: string, mesh: any)
+    if not terrain.chunks[key] then
+        terrain.changes += 1
+    end
+    local out = mesh
+    for _, s in strokes do
+        out = Prediction.dent(out, s.stroke)
+    end
+    terrain.chunks[key] = out
+    originals[key] = if out ~= mesh then mesh else nil
+end
+
+-- Lumina's meshes show every stroke up to `id` now, or it refused them.
+local function settle(id: number)
+    local before = #strokes
+    while strokes[1] and strokes[1].id <= id do
+        table.remove(strokes, 1)
+    end
+    if #strokes < before then
+        for key, mesh in table.clone(originals) do
+            show(key, mesh)
+        end
+    end
+end
+
+-- The same once all terrain that has arrived is decoded: until then the old ground would show again.
+local function settleWhenRead(id: number)
+    if not TerrainIntake.mark(intake, id) then
+        settle(id)
+    end
+end
+
 local function onTerrain(kind: number, b: buffer, at: number, blockSize: number)
     if kind == 0x41 then
         local chunk = TerrainDecode.chunk(b, at, blockSize)
-        terrain.chunks[chunk.key] = chunk
+        show(chunk.key, chunk)
     elseif kind == 0x42 then
         terrain.far = TerrainDecode.far(b, at)
     elseif kind == 0x43 then
@@ -127,9 +169,33 @@ local function onTerrain(kind: number, b: buffer, at: number, blockSize: number)
         terrain.farMode, terrain.complete = set.far, set.complete
         for key in terrain.chunks do
             if not wanted[key] then
-                terrain.chunks[key] = nil
+                terrain.chunks[key], originals[key] = nil, nil
             end
         end
+        terrain.changes += 1
+    end
+end
+
+local function onRecord(kind: number, b: buffer, at: number, header: any)
+    terrain.rev, terrain.blockSize, terrain.radius = header.rev, header.blockSize, header.radius
+    onTerrain(kind, b, at, header.blockSize)
+end
+
+-- Tells the server that a batch is read: it sends the next ones as fast as this client takes them.
+local function onBatchRead(stroke: number?)
+    if stroke then
+        settle(stroke)
+    end
+    if meshRemote then
+        meshRemote:FireServer()
+    end
+end
+
+-- Decodes the terrain that waits, as much as fits into a frame.
+local function readTerrain()
+    local ok, err = pcall(TerrainIntake.read, intake, false, onRecord, onBatchRead)
+    if not ok then
+        warn("LensStream terrain:", err)
     end
 end
 
@@ -164,10 +230,7 @@ local function onMessage(id: number, b: buffer, o: number, stop: number)
         specks[i].tick = tick
         specks[i].at = arrived
     elseif id == 0x40 then
-        local header = TerrainDecode.records(b, o, function(kind, at, blockSize)
-            onTerrain(kind, b, at, blockSize)
-        end)
-        terrain.rev, terrain.blockSize, terrain.radius = header.rev, header.blockSize, header.radius
+        TerrainIntake.add(intake, b, o)
     elseif id == 0x62 then
         local def = Fx.meshDef(b, o)
         meshes[def.id] = def
@@ -192,8 +255,9 @@ local function read(f: Frame.View)
     end
 end
 
--- A frame on either remote: which one only says whether it may get lost.
-local function onFrame(b: any)
+-- A frame on either remote: which one only says whether it may get lost. `stroke`: this player's
+-- newest terraform the meshes in it include.
+local function onFrame(b: any, stroke: any)
     if typeof(b) ~= "buffer" then
         return
     end
@@ -206,6 +270,9 @@ local function onFrame(b: any)
     local ok, err = pcall(read, f)
     if not ok then
         warn("LensStream frame:", err)
+    end
+    if type(stroke) == "number" then
+        settleWhenRead(stroke)
     end
 end
 
@@ -225,8 +292,13 @@ local function onEdits(b: any, replace: any, settled: any)
         cells = TerrainDecode.edits(b, 0).cells
     end
     Prediction.edited(prediction, cells, replace == true, settled)
+    if type(settled) == "number" then
+        settleWhenRead(settled)
+    end
 end
 
+-- Whether the attribute has to be read again: every read copies a long text.
+local worldStale = true
 local worldText: string? = nil
 local worldInfo: any = nil
 local shaped = ""
@@ -245,6 +317,9 @@ end
 
 -- Lumina's planet `settings` reply for the streamed world (settings, presets, spawn, ship).
 function Client.world(): any
+    if not worldStale then
+        return worldInfo
+    end
     local text = ReplicatedStorage:GetAttribute(LensStream.WORLD)
     if type(text) == "string" and text ~= worldText then
         local ok, decoded = pcall(HttpService.JSONDecode, HttpService, text)
@@ -257,6 +332,8 @@ function Client.world(): any
             end
         end
     end
+    -- Nothing tells of changes before `start`; a text that did not decode is tried again.
+    worldStale = not started or text ~= worldText
     return worldInfo
 end
 
@@ -265,12 +342,16 @@ function Client.start()
         return
     end
     started = true
+    ReplicatedStorage:GetAttributeChangedSignal(LensStream.WORLD):Connect(function()
+        worldStale = true
+    end)
     local folder = ReplicatedStorage:WaitForChild(LensStream.REMOTES)
     inputRemote = folder:WaitForChild(LensStream.INPUT) :: UnreliableRemoteEvent
     settingsRemote = folder:WaitForChild(LensStream.SETTINGS) :: RemoteEvent
     terraformRemote = folder:WaitForChild(LensStream.TERRAFORM) :: RemoteEvent
     folder:WaitForChild(LensStream.SNAPSHOT).OnClientEvent:Connect(onFrame)
-    folder:WaitForChild(LensStream.MESH).OnClientEvent:Connect(onFrame)
+    meshRemote = folder:WaitForChild(LensStream.MESH) :: RemoteEvent
+    meshRemote.OnClientEvent:Connect(onFrame)
     folder:WaitForChild(LensStream.PEERS).OnClientEvent:Connect(onPeers)
     folder:WaitForChild(LensStream.EDITS).OnClientEvent:Connect(onEdits)
 end
@@ -288,9 +369,13 @@ function Client.update(raw: { [string]: any }): (any, number?)
     local dt = if lastAt then math.max(now - lastAt, 0) else 0
     lastAt = now
     Client.world()
+    if strokes[1] and now - strokes[1].at > Prediction.DIG_TIMEOUT then
+        settle(strokes[1].id)
+    end
     Prediction.input(prediction, raw)
     Prediction.advance(prediction, now, dt, fire)
     lastView, lastTick = Prediction.frame(prediction, dt), Clock.at(clock, now)
+    readTerrain()
     return lastView, lastTick
 end
 
@@ -317,10 +402,21 @@ function Client.sendSettings(patch: { [string]: any })
 end
 
 -- Terraform at the first terrain hit of the ray (Lumina ray-marches its density field; the
--- predictor stands on the change at once and is corrected if Lumina disagrees).
+-- predictor stands on the change and the meshes show a guess of it at once, until Lumina's come).
 function Client.terraform(add: boolean, brush: number, origin: Vector3, dir: Vector3)
     if terraformRemote and not prediction.locked then
-        local id = Prediction.dig(prediction, add, brush, origin, dir, os.clock())
+        local now = os.clock()
+        local id, stroke = Prediction.dig(prediction, add, brush, origin, dir, now)
+        if id then
+            table.insert(strokes, { id = id, at = now, stroke = stroke })
+            for key, mesh in terrain.chunks do
+                local out = Prediction.dent(mesh, stroke)
+                if out ~= mesh then
+                    originals[key] = originals[key] or mesh
+                    terrain.chunks[key] = out
+                end
+            end
+        end
         terraformRemote:FireServer(
             add,
             brush,

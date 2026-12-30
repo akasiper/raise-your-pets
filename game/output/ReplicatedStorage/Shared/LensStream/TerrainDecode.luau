@@ -254,13 +254,16 @@ function TerrainDecode.records(b: buffer, o: number, visit: (number, number, num
     }
 end
 
+TerrainDecode.ALL_MESHES = 255
+TerrainDecode.BYTES_UNIT = 4
+
 -- Most bytes `putStream` writes for `have` held chunks.
 function TerrainDecode.streamSize(have: number): number
     return 40 + have * 14
 end
 
 -- 0x46 PLANET_STREAM: the chunks around `pos` the player does not hold yet. `have` maps any key
--- to { cx, cy, cz, lod }.
+-- to { cx, cy, cz, lod }. `maxMeshes` ALL_MESHES: as many as fit, and `maxBytes` counts BYTES_UNIT.
 function TerrainDecode.putStream(
     b: buffer,
     o: number,
@@ -268,15 +271,16 @@ function TerrainDecode.putStream(
     pos: Vector3,
     look: Vector3?,
     maxBytes: number,
-    have: { [any]: { number } }
+    have: { [any]: { number } },
+    maxMeshes: number?
 ): number
     buffer.writeu8(b, o, 0x46)
     buffer.writeu8(b, o + 1, Wire.VERSION)
     buffer.writeu32(b, o + 2, world)
     buffer.writeu8(b, o + 6, (if look then 1 else 0) + 2)
-    -- 12-bit positions, 8-bit normals, at most 48 meshes: Lumina's defaults.
+    -- 12-bit positions, 8-bit normals: Lumina's defaults.
     buffer.writeu8(b, o + 7, 11 + 7 * 16)
-    buffer.writeu8(b, o + 8, 48)
+    buffer.writeu8(b, o + 8, maxMeshes or 48)
     buffer.writeu16(b, o + 9, maxBytes)
     buffer.writef32(b, o + 11, pos.X)
     buffer.writef32(b, o + 15, pos.Y)

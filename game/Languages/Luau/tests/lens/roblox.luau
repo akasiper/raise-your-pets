@@ -185,14 +185,15 @@ local function node(path)
     })
 end
 
--- A machine: its own copy of every module, seeing the engine in `env` (engine.luau).
-local function realm(env)
+-- A machine: its own copy of every module, seeing the engine in `env` (engine.luau). `modules` is
+-- another version of the code, `wrap` sees each module before anything uses it (frames.luau).
+local function realm(env, modules, wrap)
     local loaded = {}
     local function load(n)
         local path = n.__path
         if loaded[path] == nil then
             local e = env or { os = os, warn = print }
-            local make = assert(MODULES[path], "no module " .. path)
+            local make = assert((modules or MODULES)[path], "no module " .. path)
             loaded[path] = make(
                 node(path),
                 load,
@@ -201,8 +202,14 @@ local function realm(env)
                 e.task,
                 e.os,
                 e.warn,
-                e.Instance
+                e.Instance,
+                e.Enum,
+                Vector3,
+                CFrame
             ) or true
+            if wrap then
+                wrap(path, loaded[path])
+            end
         end
         return loaded[path]
     end

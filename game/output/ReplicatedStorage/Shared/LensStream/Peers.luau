@@ -23,15 +23,19 @@ local readu8, writeu8 = buffer.readu8, buffer.writeu8
 local Peers = {}
 
 Peers.SLOT = "LensSlot"
-Peers.SEND_EVERY = 1 / 15
+-- A new pose goes out at once; with more than FEW players in the server only this often.
+Peers.FEW, Peers.SEND_EVERY = 8, 1 / 15
 -- An unchanged pose, and a parked ship, are repeated this often.
 Peers.REFRESH = 1
 
 local ON_SHIP, BOOSTING, GROUNDED, SHIP = 1, 2, 4, 8
 local HEADER, POSE, SHIP_POSE = 5, 26, 16
 local KEEP = 12
--- Shown on from the newest pose for this long, then held still; dropped when silent for GONE.
-local EXTRAPOLATE, GONE = 0.2, 3
+-- Players are shown this much ahead of the poses that surely arrived, moving on from the newest one
+-- at its speed for at most EXTRAPOLATE, then held still; dropped when silent for GONE.
+local AHEAD, EXTRAPOLATE, GONE = 0.05, 0.25, 3
+-- When a newer pose shows a different place, the difference fades out over about this long.
+local FADE = 0.05
 -- A pose further than this from where the last one was heading is a jump, not a movement.
 local SNAP = 8
 
@@ -141,7 +145,19 @@ local function newPeer(slot: number): any
     for i = 1, KEEP do
         poses[i] = { tick = -1, onShip = false, boosting = false, jump = false }
     end
-    return { slot = slot, clock = Clock.new(), poses = poses, n = 0, at = 0, ship = nil, shown = {} }
+    return {
+        slot = slot,
+        clock = Clock.new(),
+        poses = poses,
+        n = 0,
+        at = 0,
+        ship = nil,
+        shown = {},
+        -- What `shown` was made from, and what is left of the last difference.
+        seen = 0,
+        shownAt = 0,
+        off = Vector3.zero,
+    }
 end
 
 -- One message from the server. `own` is this player's slot: they see their own prediction.
@@ -198,6 +214,29 @@ function Peers.receive(peers: any, b: buffer, own: number?, now: number)
     end
 end
 
+-- The two of the first `n` poses around tick `t` (the same one twice: nothing on that side).
+local function around(peer: any, n: number, t: number): (any, any)
+    local poses = peer.poses
+    local a = poses[(n - 1) % KEEP + 1]
+    local b = a
+    for back = 1, math.min(n, KEEP) - 1 do
+        if a.tick <= t then
+            break
+        end
+        b, a = a, poses[(n - 1 - back) % KEEP + 1]
+    end
+    return a, b
+end
+
+local function placeAt(a: any, b: any, t: number): Vector3
+    if a == b or t <= a.tick or b.jump then
+        -- Past the newest pose, before the oldest one, or waiting for a jump to happen.
+        local ahead = math.clamp((t - a.tick) / 30, 0, EXTRAPOLATE)
+        return a.pos + a.vel * (if a == b then ahead else 0)
+    end
+    return a.pos:Lerp(b.pos, (t - a.tick) / (b.tick - a.tick))
+end
+
 -- Calls `visit(slot, pose, parkedShip?)` for every peer at local time `now`. `pose`: pos, rot, vel,
 -- onShip, thrust, squash. The tables are reused every frame.
 function Peers.each(peers: any, now: number, visit: (number, any, any) -> ())
@@ -210,28 +249,36 @@ function Peers.each(peers: any, now: number, visit: (number, any, any) -> ())
         if not t or peer.n == 0 then
             continue
         end
-        local poses = peer.poses
-        local newest = poses[(peer.n - 1) % KEEP + 1]
+        t += AHEAD * 30
         local out = peer.shown
-        local a, b = newest, newest
-        for back = 1, math.min(peer.n, KEEP) - 1 do
-            if a.tick <= t then
-                break
-            end
-            b, a = a, poses[(peer.n - 1 - back) % KEEP + 1]
-        end
-        if a == b or t <= a.tick or b.jump then
-            -- Past the newest pose, before the oldest one, or waiting for a jump to happen.
-            local ahead = math.clamp((t - a.tick) / 30, 0, EXTRAPOLATE)
-            out.pos = a.pos + a.vel * (if a == b then ahead else 0)
-            out.rot, out.squash, out.thrust = a.rot, a.squash, a.thrust
-        else
+        local a, b = around(peer, peer.n, t)
+        local pos, rot = placeAt(a, b, t), a.rot
+        out.squash, out.thrust = a.squash, a.thrust
+        if a ~= b and t > a.tick and not b.jump then
             local f = (t - a.tick) / (b.tick - a.tick)
-            out.pos = a.pos:Lerp(b.pos, f)
-            out.rot = a.rot:Lerp(b.rot, f)
+            rot = a.rot:Lerp(b.rot, f)
             out.squash = a.squash + (b.squash - a.squash) * f
             out.thrust = a.thrust + (b.thrust - a.thrust) * f
         end
+        -- Poses since the last frame: what the older ones would show now, against the newer ones.
+        local fresh = peer.n - peer.seen
+        local jumped = peer.seen == 0 or fresh >= KEEP - 1
+        for back = 0, math.min(fresh, KEEP) - 1 do
+            jumped = jumped or peer.poses[(peer.n - 1 - back) % KEEP + 1].jump
+        end
+        local left = math.exp(-math.max(now - peer.shownAt, 0) / FADE)
+        if jumped then
+            peer.off, out.rot = Vector3.zero, rot
+        else
+            if fresh > 0 then
+                local c, d = around(peer, peer.seen, t)
+                peer.off += placeAt(c, d, t) - pos
+            end
+            peer.off *= left
+            out.rot = out.rot:Lerp(rot, 1 - left * left)
+        end
+        peer.seen, peer.shownAt = peer.n, now
+        out.pos = pos + peer.off
         out.vel, out.onShip, out.boosting = a.vel, a.onShip, a.boosting
         visit(slot, out, if a.onShip then nil else peer.ship)
     end

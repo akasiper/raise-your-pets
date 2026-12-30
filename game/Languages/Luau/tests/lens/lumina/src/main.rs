@@ -4,10 +4,14 @@
 //!   player(user) -> table?              the authoritative state, to compare with
 //!   shove(user, x, y, z)                moves a player: a wrong guess on purpose
 //!   stats() -> table                    what the tick server counted
+//!   terraforms() -> n                  brush strokes answered so far
 //!   http(path, body?) -> status, body   Lumina's real routes, on the real clock (GET without a body)
 //!   now(), sleep(seconds)               real time
 //!   memory() -> bytes                   Luau memory after a full collection
+//!   compile(text, name, native) -> fn   one module by itself, as native code if asked for
 //!   schema                              the wire layout's hash
+
+mod types;
 
 use std::sync::{Arc, Mutex};
 
@@ -30,6 +34,7 @@ struct Host {
     planet: PlanetSettings,
     field: Arc<PlanetTerrain>,
     server: TickServer,
+    terraforms: u32,
 }
 
 fn sim_settings(p: &PlanetSettings) -> SimSettings {
@@ -47,6 +52,7 @@ impl Host {
             server: TickServer::new(field.clone(), sim_settings(&planet), GateConfig::default(), Box::new(NoSink)),
             planet,
             field,
+            terraforms: 0,
         }
     }
 
@@ -75,6 +81,7 @@ impl Host {
         if settings && !moved {
             return;
         }
+        self.terraforms += u32::from(!settings);
         let export = self.call("/api/lumina/lens/planet/edits/export", body).2;
         let edits = terrain::decode_batch(&export).ok().and_then(|(_, r)| terrain::decode_edits(r[0]).ok()).map_or(Edits::new(), |e| e.1);
         self.planet = planet;
@@ -127,15 +134,21 @@ impl Host {
 fn main() {
     let path = std::env::args().nth(1).expect("script");
     let lua = Lua::new();
-    lua.set_compiler(Compiler::new().set_optimization_level(2).set_debug_level(1));
-    lua.enable_jit(std::env::args().any(|a| a == "--codegen"));
-    if let Err(e) = run(&lua, &path) {
+    let has = |flag: &str| std::env::args().any(|a| a == flag);
+    let mut compiler = Compiler::new().set_optimization_level(2).set_debug_level(1);
+    if has("--native-types") {
+        compiler = compiler.set_vector_lib("Vector3").set_vector_ctor("new").set_vector_type("Vector3");
+        types::install(&lua).expect("types");
+    }
+    lua.set_compiler(compiler);
+    lua.enable_jit(has("--codegen"));
+    if let Err(e) = run(&lua, &path, has("--codegen")) {
         eprintln!("{e}");
         std::process::exit(1);
     }
 }
 
-fn run(lua: &Lua, path: &str) -> Result<()> {
+fn run(lua: &Lua, path: &str, codegen: bool) -> Result<()> {
     let host = Arc::new(Mutex::new(Host::new()));
     let t: Table = lua.create_table()?;
     let h = host.clone();
@@ -175,6 +188,8 @@ fn run(lua: &Lua, path: &str) -> Result<()> {
             ("unsent", s.unsent), ("skipped", s.skipped), ("stalls", s.stalls), ("resumes", s.resumes),
         ])
     })?)?;
+    let h = host.clone();
+    t.set("terraforms", lua.create_function(move |_, ()| Ok(h.lock().unwrap().terraforms))?)?;
     // As `host::routes::router` puts them together, without the parts that need other services.
     let api: Router = sim_routes::router().merge(terrain_stream::router());
     let real: Router = api.clone().merge(stream_routes::router(api));
@@ -208,11 +223,20 @@ fn run(lua: &Lua, path: &str) -> Result<()> {
         l.gc_collect()?;
         Ok(l.used_memory())
     })?)?;
+    t.set("compile", lua.create_function(move |l, (text, name, native): (mlua::String, String, bool)| {
+        l.enable_jit(codegen && native);
+        let f = l.load(&*text.as_bytes()).set_name(format!("={name}")).into_function();
+        l.enable_jit(codegen);
+        f
+    })?)?;
     t.set("schema", schema::hash())?;
     lua.globals().set("LUMINA", t)?;
     lua.globals().set("print", lua.create_function(|_, s: Variadic<Value>| {
         println!("{}", s.iter().map(|v| v.to_string()).collect::<Result<Vec<_>>>()?.join("\t"));
         Ok(())
     })?)?;
+    // As Roblox runs scripts. Without it Luau looks every global up again and uses neither its
+    // built-in math nor native code, which made everything here about four times slower.
+    lua.sandbox(true)?;
     lua.load(std::fs::read(path)?).set_name("=test").exec()
 }

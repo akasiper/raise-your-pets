@@ -1,10 +1,10 @@
 -- LensStreamRelay: the Roblox server side of the Lens stream (Lumina
 -- WebAssembly/Rust/docs/wire-v2.md). Clients cannot use HTTP, so this service collects every
--- player's inputs, sends ONE frame for all players (0x70 SIM_INPUTS plus planet sub-requests) and
+-- player's inputs, sends ONE frame for all players (0x70 SIM_INPUTS) and
 -- forwards Lumina's reply: every server frame over the stream socket (`/api/lumina/stream/ws`,
 -- Studio only: Roblox offers HttpService:CreateWebStreamClient there) or, as the fallback, one
 -- `POST /api/lumina/stream/tick` per TICK_INTERVAL. What Lumina packed for a player is forwarded
--- as it came.
+-- as it came. Terrain has POSTs of its own (0x08 planet sub-requests only).
 --
 -- It also predicts every player from the same inputs (LensPredict) so that the other players see
 -- an action before Lumina has answered, and see it taken back when Lumina decided otherwise
@@ -41,18 +41,35 @@ local WS_RETRY = 30
 
 -- HttpService allows 500 requests/min per server: one tick POST per 150 ms is 400/min.
 local TICK_INTERVAL = 0.15
--- An early POST (controls changed) still waits this long after the previous one started.
+-- An early POST (controls changed) still waits this long after the previous one started. A
+-- terraform waits for nothing but the POST under way.
 local EARLY_GAP = 0.1
 local BACKOFF_INTERVAL = 0.3
 local BACKOFF_SECONDS = 5
-local HTTP_PER_MINUTE_CAP = 480
+-- Every request comes out of a bucket that refills at this rate, so no minute sees more than 480.
+-- Early POSTs leave a reserve: the regular ones never have to wait for the bucket.
+local REQUESTS_PER_SECOND, REQUESTS_SAVED = 7.8, 12
+local EARLY_RESERVE, TERRAFORM_RESERVE, TERRAIN_RESERVE = 4, 2, 2
 -- After a refusal Lumina is asked again this often (an update may be on its way).
 local CONTRACT_RETRY = 15
--- Per-player terrain top-up: one planet `stream` sub-request per second, at most this many
--- players per tick POST, ~24 KB/s of the 50 KB/s per-player budget (snapshots use ~2 KB/s).
-local TERRAIN_EVERY = 1.0
-local TERRAIN_PER_TICK = 3
-local TERRAIN_MAX_BYTES = 24000
+-- Terrain has POSTs of its own beside the ticks, one at a time for everyone who misses some, so no
+-- input or snapshot waits for it. A player who misses more than one answer brought asks again at
+-- once, any other after TERRAIN_EVERY. They take at most this share of the requests: so many saved
+-- up, refilled at this rate (always full while the ticks use the socket).
+local TERRAIN_EVERY, TERRAIN_EVERY_SOCKET = 1.0, 0.3
+local TERRAIN_SAVED, TERRAIN_PER_SECOND = 12, 0.9
+local TERRAIN_PLAYERS = 16
+-- One answer at most, shared by its players: Lumina's load balancer carries 1.25 MB/s, and the
+-- answers to the ticks come through the same pipe.
+local TERRAIN_BYTES = 262140 -- the most the wire can ask for
+local TERRAIN_RETRY = 2
+-- A client confirms every batch it has read. This many may be on their way to it, and their size
+-- follows the connection: a batch should take MESH_AIM seconds longer than the fastest one did. The
+-- first ones are small, so the ground at the feet does not wait for the rest.
+local MESH_UNREAD = 2
+local MESH_AIM = 0.3
+local MESH_FIRST_BYTES, MESH_MIN_BYTES = 24000, 8000
+local MESH_LOST = 10
 local FAR_EVERY = 10.0
 -- After a terraform the edited cells are fetched, at most this often.
 local EDITS_EVERY = 0.4
@@ -98,6 +115,7 @@ local RELAY_LO, RELAY_HI = hash32(game.JobId, 2166136261), hash32(game.JobId, 34
 local settings: { [string]: any } = {}
 local settingsDirty = true
 local worldHandle: number? = nil
+local chunkCell = 16
 -- The ground the guesses stand on, and every edited cell Lumina reported for it.
 local field: any = nil
 local fieldShape = ""
@@ -105,6 +123,8 @@ local allEdits: { number } = {}
 local editsRev = 0
 local editsDirty = false
 local nextEdits = 0
+-- A terraform's answer got lost: Lumina may have changed the ground without its meshes coming here.
+local meshesMissed = false
 type Terraform = { player: Player, id: number?, add: boolean, brush: number, ray: { number } }
 local terraforms: { Terraform } = {}
 local MAX_TERRAFORMS = 8
@@ -121,6 +141,10 @@ type PlayerState = {
     have: { [string]: { number } },
     nextTerrain: number,
     nextFar: number,
+    behind: boolean, -- misses more terrain than the last answer brought
+    meshBytes: number,
+    meshTrip: number, -- the shortest time until a batch was confirmed
+    unread: { { at: number, bytes: number } }, -- batches the client has not confirmed
     pos: Vector3?,
     look: Vector3?,
     -- The guess for this player.
@@ -138,6 +162,7 @@ type PlayerState = {
     toldAt: number,
     toldShipAt: number,
     told: { [string]: any },
+    news: boolean, -- the guess moved since the others were told
 }
 
 local states: { [Player]: PlayerState } = {}
@@ -170,6 +195,10 @@ local function stateFor(p: Player): PlayerState
             have = {},
             nextTerrain = 0,
             nextFar = 0,
+            behind = true,
+            meshBytes = MESH_FIRST_BYTES,
+            meshTrip = math.huge,
+            unread = {},
             pos = nil,
             look = nil,
             p = nil,
@@ -185,6 +214,7 @@ local function stateFor(p: Player): PlayerState
             toldAt = 0,
             toldShipAt = 0,
             told = {},
+            news = false,
         }
         states[p] = s
     end
@@ -225,6 +255,7 @@ local function onInput(i: Sim.Input)
     s.newest = tick
     if s.started and readingAt - s.heardAt < PREDICT_SILENCE then
         Predictor.step(s.p, tick, i)
+        s.news = true
     end
 end
 
@@ -294,6 +325,20 @@ terraformRemote.OnServerEvent:Connect(
     end
 )
 
+meshRemote.OnServerEvent:Connect(function(player: Player)
+    local s = states[player]
+    local batch = s and table.remove(s.unread, 1)
+    if s and batch then
+        local took = os.clock() - batch.at
+        s.meshTrip = math.min(s.meshTrip, took)
+        local fits = batch.bytes * MESH_AIM // math.max(took - s.meshTrip, 0.001)
+        -- A small batch says little about a fast connection, so it never lowers the size.
+        if fits > s.meshBytes or took - s.meshTrip > MESH_AIM then
+            s.meshBytes = math.clamp(fits, MESH_MIN_BYTES, math.min(s.meshBytes * 2, TERRAIN_BYTES))
+        end
+    end
+end)
+
 Players.PlayerRemoving:Connect(function(player: Player)
     local s = states[player]
     if s then
@@ -312,10 +357,14 @@ local function worldRef(): { [string]: any }
     return Epi.stamp({ world = game.JobId, settings = settings })
 end
 
--- A terraform ack: every player re-streams the touched chunks.
-local function invalidate(b: buffer, at: number)
-    for _, c in TerrainDecode.terraform(b, at).touched do
+-- The `rev` that last changed a chunk: a batch meshed before it may arrive after it.
+local changedRev: { [string]: number } = {}
+
+-- These chunks changed with `rev`: whoever holds one streams it again.
+local function invalidate(touched: { { number } }, rev: number)
+    for _, c in touched do
         local key = `{c[1]}_{c[2]}_{c[3]}`
+        changedRev[key] = rev
         for _, s in states do
             if s.have[key] then
                 s.have[key] = nil
@@ -325,16 +374,27 @@ local function invalidate(b: buffer, at: number)
     end
 end
 
+-- True when a chunk in the batch was terraformed after the batch was made.
+local function outdated(b: buffer, o: number): boolean
+    local rev, old = buffer.readu32(b, o + 5), false
+    TerrainDecode.records(b, o, function(kind, at)
+        if kind == 0x41 then
+            local cx, cy, cz = TerrainDecode.chunkId(b, at)
+            old = old or (changedRev[`{cx}_{cy}_{cz}`] or 0) > rev
+        end
+    end)
+    return old
+end
+
 -- Tracks which chunks a player holds from the terrain batch it is about to receive.
 local function trackTerrain(s: PlayerState, b: buffer, o: number)
-    if buffer.readu8(b, o) ~= 0x40 then
-        return
-    end
-    TerrainDecode.records(b, o, function(kind, at)
+    local set = false
+    local header = TerrainDecode.records(b, o, function(kind, at)
         if kind == 0x41 then
             local cx, cy, cz, lod = TerrainDecode.chunkId(b, at)
             s.have[`{cx}_{cy}_{cz}`] = { cx, cy, cz, lod }
         elseif kind == 0x43 then
+            set = true
             local wanted = {}
             for _, c in TerrainDecode.wanted(b, at).coords do
                 wanted[`{c.cx}_{c.cy}_{c.cz}`] = true
@@ -346,6 +406,62 @@ local function trackTerrain(s: PlayerState, b: buffer, o: number)
             end
         end
     end)
+    if set then
+        s.behind = header.more
+    end
+end
+
+-- One of Lumina's terrain batches for one player. `stroke`: their newest terraform it includes.
+local function giveTerrain(
+    player: Player,
+    s: PlayerState,
+    b: buffer,
+    at: number,
+    stop: number,
+    stroke: number?
+)
+    trackTerrain(s, b, at)
+    table.insert(s.unread, { at = os.clock(), bytes = stop - at })
+    s.meshSeq += 1
+    local frame = Frame.writer(Frame.HEADER + 6 + stop - at)
+    Frame.begin(frame, s.meshSeq, 0)
+    Frame.add(frame, b, at, stop - at)
+    meshRemote:FireClient(player, Wire.slice(frame.b, 0, Frame.finish(frame)), stroke)
+end
+
+-- A terraform's answer: the touched chunks and their new full-detail meshes. Whoever sees one of
+-- them in full detail gets the meshes at once; coarser and finer copies are streamed again.
+local function onTerraform(t: Terraform, b: buffer, at: number, stop: number)
+    local touched = {}
+    TerrainDecode.records(b, at, function(kind, from)
+        if kind == 0x44 then
+            local ack = TerrainDecode.terraform(b, from)
+            touched = ack.touched
+            for _, c in touched do
+                changedRev[`{c[1]}_{c[2]}_{c[3]}`] = ack.rev
+            end
+        end
+    end)
+    for player, s in states do
+        local full, other = false, false
+        for _, c in touched do
+            local held = s.have[`{c[1]}_{c[2]}_{c[3]}`]
+            if held then
+                full = full or held[4] == 0
+                other = other or held[4] ~= 0
+            end
+        end
+        if other then
+            s.nextTerrain = 0
+        end
+        if full then
+            giveTerrain(player, s, b, at, stop, if player == t.player then t.id else nil)
+        elseif other then
+            for _, c in touched do
+                s.have[`{c[1]}_{c[2]}_{c[3]}`] = nil
+            end
+        end
+    end
 end
 
 -- Gives a player the edits they miss: all of them once, then only the new cells.
@@ -369,6 +485,26 @@ local function onEdits(b: buffer, at: number)
     if #fresh > 0 then
         field.confirmCells(fresh, false)
     end
+    if meshesMissed then
+        meshesMissed = false
+        -- A cell shapes the ground up to a block away, in the next chunk too.
+        local touched = {}
+        for i = 1, #fresh, 4 do
+            for corner = 0, 7 do
+                local c = {}
+                for axis = 0, 2 do
+                    local side = if bit32.btest(corner, bit32.lshift(1, axis)) then 1 else -1
+                    c[axis + 1] = (fresh[i + axis] + side * chunkCell / 8) // chunkCell
+                end
+                touched[`{c[1]}_{c[2]}_{c[3]}`] = c
+            end
+        end
+        local list = {}
+        for _, c in touched do
+            table.insert(list, c)
+        end
+        invalidate(list, editsRev)
+    end
     for player, s in states do
         sendEdits(player, s, fresh)
     end
@@ -377,7 +513,7 @@ end
 -- Lumina's `settings` reply: the handle for values-only requests, and the ground for the guesses.
 local function onWorld(text: string)
     local world = HttpService:JSONDecode(text)
-    worldHandle = world.handle
+    worldHandle, chunkCell = world.handle, world.chunkCell or chunkCell
     ReplicatedStorage:SetAttribute(LensStream.WORLD, text)
     local names = {}
     for name, v in world.settings do
@@ -391,21 +527,23 @@ local function onWorld(text: string)
         fieldShape = shape
         field = Field.new(world.settings)
         allEdits, editsRev, editsDirty = {}, 0, true
+        table.clear(changedRev)
         for _, s in states do
             s.p, s.started, s.hasEdits, s.epoch = nil, false, false, -1
             table.clear(s.have)
+            s.behind, s.nextTerrain, s.nextFar = true, 0, 0
         end
     end
 end
 
 -- ── One exchange with Lumina ────────────────────────────────────────────────
 
-local requestTimes: { number } = {}
-local function underCap(now: number): boolean
-    while requestTimes[1] and now - requestTimes[1] > 60 do
-        table.remove(requestTimes, 1)
-    end
-    return #requestTimes < HTTP_PER_MINUTE_CAP
+local requests, requestsAt = REQUESTS_SAVED, 0
+-- True when a request may go out now and `reserve` more could follow it.
+local function mayRequest(now: number, reserve: number): boolean
+    requests = math.min(requests + (now - requestsAt) * REQUESTS_PER_SECOND, REQUESTS_SAVED)
+    requestsAt = now
+    return requests >= 1 + reserve
 end
 
 local contractOk = false
@@ -423,7 +561,7 @@ local function checkContract(now: number): boolean
     if now < contractAt then
         return false
     end
-    table.insert(requestTimes, now)
+    requests -= 1
     local ok, res = pcall(HttpService.RequestAsync, HttpService, {
         Url = Epi.withQuery(CONTRACT_URL),
         Method = "GET",
@@ -452,12 +590,14 @@ end
 local writer = Frame.writer(16 * 1024)
 local encoded = buffer.create(24 * 1024)
 local tickSeq = 0
+local wsOpen = false
 
 type Exchange = {
     byUser: { [number]: Player },
     sentBefore: { [Player]: number },
     resynced: { Player },
     subs: { [number]: Player },
+    handle: number?, -- the world `subs` asked for
     settingsReq: number?,
     editsReq: number?,
     terraforms: { [number]: Terraform },
@@ -521,20 +661,78 @@ local function jsonRequest(reqId: number, route: number, body: { [string]: any }
     Frame.close(writer, o + #text)
 end
 
--- Writes this tick's request frame into `writer`; nil when nobody is streaming.
-local function build(now: number): Exchange?
-    local ex: Exchange = {
+local function newExchange(now: number): Exchange
+    tickSeq = (tickSeq + 1) % 65536
+    Frame.begin(writer, tickSeq, Frame.ACCEPT_LZ4)
+    return {
         byUser = {},
         sentBefore = {},
         resynced = {},
         subs = {},
+        handle = worldHandle,
         settingsReq = nil,
         editsReq = nil,
         terraforms = {},
         sentAt = now,
     }
-    tickSeq = (tickSeq + 1) % 65536
-    Frame.begin(writer, tickSeq, Frame.ACCEPT_LZ4)
+end
+
+-- Asks for the terrain a player misses, and for the far planet when it is due. Returns the last
+-- request id used.
+local function askTerrain(
+    ex: Exchange,
+    reqId: number,
+    player: Player,
+    s: PlayerState,
+    now: number,
+    maxBytes: number
+): number
+    local handle, pos = ex.handle :: number, s.pos :: Vector3
+    s.nextTerrain = now + (if wsOpen then TERRAIN_EVERY_SOCKET else TERRAIN_EVERY)
+    if now >= s.nextFar then
+        s.nextFar = now + FAR_EVERY
+        reqId += 1
+        ex.subs[reqId] = player
+        local o = Frame.subRequest(writer.b, Frame.open(writer, 5 + 32), reqId, Frame.FAR)
+        Frame.close(writer, TerrainDecode.putFar(writer.b, o, handle, pos, 0))
+    end
+    local held = 0
+    for _ in s.have do
+        held += 1
+    end
+    reqId += 1
+    ex.subs[reqId] = player
+    local at = Frame.open(writer, 5 + TerrainDecode.streamSize(held))
+    local o = Frame.subRequest(writer.b, at, reqId, Frame.STREAM)
+    local units = maxBytes // TerrainDecode.BYTES_UNIT
+    o = TerrainDecode.putStream(
+        writer.b,
+        o,
+        handle,
+        pos,
+        s.look,
+        units,
+        s.have,
+        TerrainDecode.ALL_MESHES
+    )
+    Frame.close(writer, o)
+    return reqId
+end
+
+-- Whether a player's next terrain request may go out.
+local function terrainDue(s: PlayerState, now: number): boolean
+    if s.unread[1] and now - s.unread[1].at > MESH_LOST then
+        table.clear(s.unread)
+    end
+    return worldHandle ~= nil
+        and s.pos ~= nil
+        and #s.unread < MESH_UNREAD
+        and (s.behind or now >= s.nextTerrain)
+end
+
+-- Writes this tick's request frame into `writer`; nil when nobody is streaming.
+local function build(now: number): Exchange?
+    local ex = newExchange(now)
     if not writeInputs(ex) then
         return nil
     end
@@ -551,53 +749,19 @@ local function build(now: number): Exchange?
         body.ray = t.ray
         body.add = t.add
         body.brush = t.brush
+        body.meshes = true
         reqId += 1
         ex.terraforms[reqId] = t
         jsonRequest(reqId, Frame.TERRAFORM, body)
     end
     table.clear(terraforms)
-    -- Never beside a terraform: the answers may cross.
-    if editsDirty and field and now >= nextEdits and next(ex.terraforms) == nil then
+    -- Behind the terraforms: Lumina answers in order, so their cells are in it.
+    if (editsDirty or next(ex.terraforms)) and field and now >= nextEdits then
         editsDirty = false
         nextEdits = now + EDITS_EVERY
         reqId += 1
         ex.editsReq = reqId
         jsonRequest(reqId, Frame.EDITS, worldRef())
-    end
-    local handle = worldHandle
-    local topUps = 0
-    for player, s in states do
-        local pos = s.pos
-        if handle and pos and now >= s.nextTerrain and topUps < TERRAIN_PER_TICK then
-            topUps += 1
-            s.nextTerrain = now + TERRAIN_EVERY
-            reqId += 1
-            ex.subs[reqId] = player
-            if now >= s.nextFar then
-                s.nextFar = now + FAR_EVERY
-                local o = Frame.subRequest(writer.b, Frame.open(writer, 5 + 32), reqId, Frame.FAR)
-                Frame.close(writer, TerrainDecode.putFar(writer.b, o, handle, pos, 0))
-            else
-                local held = 0
-                for _ in s.have do
-                    held += 1
-                end
-                local at = Frame.open(writer, 5 + TerrainDecode.streamSize(held))
-                local o = Frame.subRequest(writer.b, at, reqId, Frame.STREAM)
-                Frame.close(
-                    writer,
-                    TerrainDecode.putStream(
-                        writer.b,
-                        o,
-                        handle,
-                        pos,
-                        s.look,
-                        TERRAIN_MAX_BYTES,
-                        s.have
-                    )
-                )
-            end
-        end
     end
     return ex
 end
@@ -623,11 +787,13 @@ local function reconcile(s: PlayerState, b: buffer, o: number, now: number)
     end
     if s.started and snap.epoch == s.epoch and snap.status ~= Sim.STALLED then
         Predictor.confirm(s.p, snap)
+        s.news = true
         return
     end
     -- A new session, a stall, or the end of one: Lumina's state as it is, then only the inputs
     -- made since.
     Predictor.reset(s.p, snap, math.max(snap.ackInput, snap.resumeTick or 0))
+    s.news = true
     s.epoch = snap.epoch
     s.started = snap.status ~= Sim.STALLED
     if s.started then
@@ -670,6 +836,7 @@ local function forward(
     end)
 end
 
+-- Answered or given up: the next edits message settles the player's guess.
 local function terraformed(t: Terraform)
     local s = states[t.player]
     if s and t.id then
@@ -687,17 +854,14 @@ local function onSubResponse(ex: Exchange, b: buffer, o: number, stop: number)
         end
     elseif ex.terraforms[id] then
         if status == 200 and not isText then
-            TerrainDecode.records(b, at, function(kind, from)
-                if kind == 0x44 then
-                    invalidate(b, from)
-                end
-            end)
+            onTerraform(ex.terraforms[id], b, at, stop)
         end
         terraformed(ex.terraforms[id])
         ex.terraforms[id] = nil
     elseif id == ex.editsReq then
         if status == 200 and not isText then
             ex.editsReq = nil
+            editsDirty = false
             TerrainDecode.records(b, at, function(kind, from)
                 if kind == 0x45 then
                     onEdits(b, from)
@@ -714,13 +878,12 @@ local function onSubResponse(ex: Exchange, b: buffer, o: number, stop: number)
             -- Lumina restarted and does not know the world's handle any more.
             settingsDirty, worldHandle = true, nil
             table.clear(s.have)
-        elseif status == 200 and not isText then
-            trackTerrain(s, b, at)
-            s.meshSeq += 1
-            local frame = Frame.writer(Frame.HEADER + 6 + stop - at)
-            Frame.begin(frame, s.meshSeq, 0)
-            Frame.add(frame, b, at, stop - at)
-            meshRemote:FireClient(player, Wire.slice(frame.b, 0, Frame.finish(frame)))
+        elseif status == 200 and not isText and buffer.readu8(b, at) == 0x40 then
+            if ex.handle ~= worldHandle or outdated(b, at) then
+                s.nextTerrain = 0
+                return
+            end
+            giveTerrain(player, s, b, at, stop)
         end
     end
 end
@@ -734,6 +897,7 @@ local function failed(ex: Exchange)
         editsDirty = true
     end
     for _, t in ex.terraforms do
+        meshesMissed = true
         terraformed(t)
     end
 end
@@ -791,7 +955,7 @@ local function postTick(now: number)
     if not ex then
         return
     end
-    table.insert(requestTimes, now)
+    requests -= 1
     local ok, res = pcall(HttpService.RequestAsync, HttpService, {
         Url = TICK_URL,
         Method = "POST",
@@ -817,11 +981,64 @@ local function postTick(now: number)
     deliver(reply, ex)
 end
 
+local terrainSaved, terrainAt = TERRAIN_SAVED, 0
+local terrainRetryAt = 0
+
+-- One POST with the terrain requests that are due.
+local function postTerrain()
+    local now = os.clock()
+    terrainSaved = if wsOpen
+        then TERRAIN_SAVED
+        else math.min(terrainSaved + (now - terrainAt) * TERRAIN_PER_SECOND, TERRAIN_SAVED)
+    terrainAt = now
+    if
+        terrainSaved < 1
+        or now < terrainRetryAt
+        or not contractOk
+        or not mayRequest(now, TERRAIN_RESERVE)
+    then
+        return
+    end
+    local due = {}
+    for player, s in states do
+        if #due < TERRAIN_PLAYERS and terrainDue(s, now) then
+            table.insert(due, player)
+        end
+    end
+    if #due == 0 then
+        return
+    end
+    terrainSaved -= 1
+    requests -= 1
+    local ex, reqId = newExchange(now), 0
+    for _, player in due do
+        local s = states[player]
+        reqId = askTerrain(ex, reqId, player, s, now, math.min(s.meshBytes, TERRAIN_BYTES // #due))
+    end
+    local ok, res = pcall(HttpService.RequestAsync, HttpService, {
+        Url = TICK_URL,
+        Method = "POST",
+        Headers = Epi.withHeader({ ["Content-Type"] = "text/plain" }),
+        Body = encodeTick(),
+    })
+    local raw = if ok and res.Success then Wire.base64Decode(res.Body) else nil
+    local reply = raw and Frame.decode(raw)
+    if reply then
+        deliver(reply, ex)
+    else
+        terrainRetryAt = os.clock() + TERRAIN_RETRY
+        for _, player in due do
+            if states[player] then
+                states[player].nextFar = 0
+            end
+        end
+    end
+end
+
 -- ── Stream socket ───────────────────────────────────────────────────────────
 
 -- Replies echo the request seq; requests in flight wait in `wsPending`.
 local ws: any = nil
-local wsOpen = false
 local wsRetryAt = 0
 local wsPending: { [number]: Exchange } = {}
 local wsInFlight = 0
@@ -921,7 +1138,9 @@ local function changed(told: any, v: any): boolean
         or told.squash ~= v.squash
 end
 
--- Tells everyone where the guesses put the players now. Standing players cost a repeat a second.
+-- Tells everyone where the guesses put the players now: every new pose in the server frame its
+-- input arrived in, or all together every SEND_EVERY on a full server. Standing players cost a
+-- repeat a second.
 local function tellPeers(now: number)
     local count, playing = 0, 0
     for _ in states do
@@ -930,9 +1149,17 @@ local function tellPeers(now: number)
     if playing < 2 then
         return
     end
+    if playing > Peers.FEW then
+        if now < nextPeers then
+            return
+        end
+        nextPeers = now + Peers.SEND_EVERY
+    end
     for _, s in states do
+        local since = now - s.toldAt
         -- A stalled player stays where Lumina keeps them.
-        if s.p and s.epoch >= 0 then
+        if s.p and s.epoch >= 0 and (s.news or since >= Peers.REFRESH) then
+            s.news = false
             local entry, told = s.entry, s.told
             local v = Predictor.pose(s.p, entry.view)
             local piloted = bit32.btest(v.flags, Sim.ON_SHIP)
@@ -940,7 +1167,7 @@ local function tellPeers(now: number)
             entry.withShip = parked
                 and (told.piloted ~= false or now - s.toldShipAt >= Peers.REFRESH)
             local moved = changed(told, v)
-            if moved or entry.withShip or now - s.toldAt >= Peers.REFRESH then
+            if moved or entry.withShip or since >= Peers.REFRESH then
                 -- A correction between two inputs is news too, so its tick has to be newer.
                 entry.tick = math.max(s.p.tick, entry.tick + (if moved then 1 else 0))
                 told.x, told.y, told.z, told.flags = v.x, v.y, v.z, v.flags
@@ -963,7 +1190,7 @@ local function tellPeers(now: number)
 end
 
 -- Socket: a frame every server frame. Otherwise one POST per TICK_INTERVAL, or sooner (once the
--- previous POST has returned) when a player's controls changed; the request cap still holds.
+-- previous POST has returned) for a terraform or changed controls, as far as the bucket allows.
 local nextPost = 0
 local lastPost = -math.huge
 RunService.Heartbeat:Connect(function()
@@ -977,12 +1204,9 @@ RunService.Heartbeat:Connect(function()
     for _, player in Players:GetPlayers() do
         stateFor(player)
     end
-    if now >= nextPeers then
-        nextPeers = now + Peers.SEND_EVERY
-        local ok, err = pcall(tellPeers, now)
-        if not ok then
-            warn("LensStreamRelay peers:", err)
-        end
+    local told, why = pcall(tellPeers, now)
+    if not told then
+        warn("LensStreamRelay peers:", why)
     end
     if wsOpen then
         inputChanged = false
@@ -996,12 +1220,21 @@ end)
 task.spawn(function()
     while true do
         local started = os.clock()
-        local early = inputChanged and started >= backoffUntil and started - lastPost >= EARLY_GAP
+        local reserve = nil
+        if started >= nextPost then
+            reserve = 0
+        elseif started >= backoffUntil then
+            if #terraforms > 0 then
+                reserve = TERRAFORM_RESERVE
+            elseif inputChanged and started - lastPost >= EARLY_GAP then
+                reserve = EARLY_RESERVE
+            end
+        end
         if
             LensStream.useLumina()
             and not wsOpen
-            and (started >= nextPost or early)
-            and underCap(started)
+            and reserve
+            and mayRequest(started, reserve)
             and checkContract(started)
         then
             nextPost = started + TICK_INTERVAL
@@ -1015,6 +1248,19 @@ task.spawn(function()
                 nextPost = started + BACKOFF_INTERVAL
             elseif failures > 0 then
                 nextPost = 0
+            end
+        end
+        task.wait()
+    end
+end)
+
+task.spawn(function()
+    while true do
+        if LensStream.useLumina() then
+            local ok, err = pcall(postTerrain)
+            if not ok then
+                warn("LensStreamRelay terrain:", err)
+                terrainRetryAt = os.clock() + TERRAIN_RETRY
             end
         end
         task.wait()

@@ -10,8 +10,8 @@
 local Field = require(script.Parent.Field)
 local Ground = require(script.Parent.Ground)
 
-local abs, acos, atan2, ceil, cos, exp, floor =
-    math.abs, math.acos, math.atan2, math.ceil, math.cos, math.exp, math.floor
+local abs, acos, atan2, cos, exp, floor =
+    math.abs, math.acos, math.atan2, math.cos, math.exp, math.floor
 local max, min, pi, sign, sin, sqrt, clamp =
     math.max, math.min, math.pi, math.sign, math.sin, math.sqrt, math.clamp
 local SURFACE = Field.SURFACE
@@ -21,6 +21,9 @@ local Motion = {}
 local TAU = 2 * pi
 local GRAVITY_CUTOFF, GRAVITY_FADE = 8, 6
 local HOVER, HALF_H, BODY_RAD = 1.15, 1.05, 0.65
+-- Where rock stops a player besides the centre and the head: 0.15 above the feet. And the most
+-- ground a walking player climbs in one tick.
+local KNEE, STEP_UP = 0.15 - 1.05, 1.2
 local PITCH_MIN, PITCH_MAX = -1.2, 1.35
 local ZOOM_MIN, ZOOM_MAX = 3, 55
 local SHIP_BOARD, SHIP_SPEED, SHIP_CLIMB, SHIP_BOOST = 8.5, 46, 26, 3.2
@@ -369,29 +372,12 @@ local function stepShip(
     vx += ((ix * SHIP_SPEED + ux * lift * SHIP_CLIMB) * boost - vx) * k
     vy += ((iy * SHIP_SPEED + uy * lift * SHIP_CLIMB) * boost - vy) * k
     vz += ((iz * SHIP_SPEED + uz * lift * SHIP_CLIMB) * boost - vz) * k
-    local steps = clamp(ceil(length(vx, vy, vz) * h / 0.6), 1, 8)
-    local sh = h / steps
-    for _ = 1, steps do
-        x += vx * sh
-        y += vy * sh
-        z += vz * sh
-        for probe = 1, 2 do
-            local below = if probe == 1 then 0 else SHIP_BELLY
-            local rx, ry, rz = unit(x, y, z)
-            local qx, qy, qz = x - rx * below, y - ry * below, z - rz * below
-            if density(qx, qy, qz) >= SURFACE then
-                local ox, oy, oz = Ground.pushOut(t, qx, qy, qz, 6)
-                x, y, z = ox + (x - qx), oy + (y - qy), oz + (z - qz)
-                local nx, ny, nz = Ground.normal(t, x, y, z)
-                local into = vx * nx + vy * ny + vz * nz
-                if into > 0 then
-                    vx -= nx * into
-                    vy -= ny * into
-                    vz -= nz * into
-                end
-            end
-        end
+    if Ground.blocked(t, -SHIP_BELLY, nil, x, y, z) then
+        local rx, ry, rz = unit(x, y, z)
+        rx, ry, rz = transport(s.basisX, s.basisY, s.basisZ, rx, ry, rz)
+        x, y, z = Ground.escape(t, -SHIP_BELLY, nil, x, y, z, rx, ry, rz, SHIP_REST)
     end
+    x, y, z, vx, vy, vz = Ground.travel(t, -SHIP_BELLY, nil, x, y, z, vx, vy, vz, h, nil)
     local sx, sy, sz = ux, uy, uz
     if s.upLocked then
         sx, sy, sz = unit(x, y, z)
@@ -498,68 +484,77 @@ local function stepOnFoot(
         vz -= uz * vn
     end
     local rising = vx * ux + vy * uy + vz * uz > 0.35 or inJump
+    local landed: number? = nil
     if not onFloor then
-        local steps = clamp(ceil(length(vx, vy, vz) * h / 0.5), 1, 6)
-        local sh = h / steps
-        for _ = 1, steps do
-            x += vx * sh
-            y += vy * sh
-            z += vz * sh
-            if density(x, y, z) >= SURFACE then
-                x, y, z = Ground.pushOut(t, x, y, z, 5)
-                local nx, ny, nz = Ground.normal(t, x, y, z)
-                local into = vx * nx + vy * ny + vz * nz
-                if into > 0 then
-                    vx -= nx * into
-                    vy -= ny * into
-                    vz -= nz * into
-                end
-            end
+        local head: number? = HALF_H
+        if
+            density(x + ux * KNEE, y + uy * KNEE, z + uz * KNEE) >= SURFACE
+            or density(x, y, z) >= SURFACE
+        then
+            local sx, sy, sz = transport(bx, by, bz, ux, uy, uz)
+            x, y, z = Ground.escape(t, KNEE, head, x, y, z, sx, sy, sz, HOVER)
+        elseif density(x + ux * HALF_H, y + uy * HALF_H, z + uz * HALF_H) >= SURFACE then
+            -- Under a low ceiling: no way up, every other way is free.
+            head = nil
+            local vn = max(vx * ux + vy * uy + vz * uz, 0)
+            vx -= ux * vn
+            vy -= uy * vn
+            vz -= uz * vn
         end
+        x, y, z, vx, vy, vz, landed = Ground.travel(t, KNEE, head, x, y, z, vx, vy, vz, h, HOVER)
     else
         x += vx * h
         y += vy * h
         z += vz * h
         if standR > 0 then
+            local ox, oy, oz = ux * standR, uy * standR, uz * standR
             x, y, z = unit(x, y, z)
             x *= standR
             y *= standR
             z *= standR
+            if intent <= 0.08 then
+                -- Standing still: only ground built around the player matters.
+                if s.tick % 4 == 0 and density(x, y, z) >= SURFACE then
+                    standR = 0
+                end
+            elseif Ground.blocked(t, KNEE, HALF_H, x, y, z) then
+                local head: number? = HALF_H
+                if density(ox + ux * HALF_H, oy + uy * HALF_H, oz + uz * HALF_H) >= SURFACE then
+                    head = nil
+                end
+                if Ground.blocked(t, KNEE, head, ox, oy, oz) then
+                    standR = 0
+                elseif Ground.blocked(t, KNEE, head, x, y, z) then
+                    x, y, z = Ground.stepUp(t, KNEE, head, ox, oy, oz, x, y, z, STEP_UP)
+                    standR = length(x, y, z)
+                end
+            end
         end
     end
     ux, uy, uz = unit(x, y, z)
 
-    if rising or not onFloor then
-        local hx, hy, hz = x + ux * HALF_H, y + uy * HALF_H, z + uz * HALF_H
-        local ceiling = Ground.deckCeiling(t, x, y, z, HALF_H, 10)
-        local bumped = false
-        if ceiling and length(x, y, z) > ceiling then
-            x, y, z = ux * ceiling, uy * ceiling, uz * ceiling
-            bumped = true
-        elseif density(hx, hy, hz) >= SURFACE then
-            x, y, z = Ground.pushOut(t, hx, hy, hz, 5)
-            x -= ux * HALF_H
-            y -= uy * HALF_H
-            z -= uz * HALF_H
-            ux, uy, uz = unit(x, y, z)
-            bumped = true
-        end
-        if bumped then
-            local vn = vx * ux + vy * uy + vz * uz
-            if vn > 0 then
-                vx -= ux * vn
-                vy -= uy * vn
-                vz -= uz * vn
+    -- Right under a ceiling: a little lower, and no further up.
+    if not onFloor and not landed then
+        local over = HALF_H + 0.14
+        if
+            density(x + ux * HALF_H, y + uy * HALF_H, z + uz * HALF_H) < SURFACE
+            and density(x + ux * over, y + uy * over, z + uz * over) >= SURFACE
+        then
+            local r = length(x, y, z) - 0.1
+            if not Ground.blocked(t, KNEE, HALF_H, ux * r, uy * r, uz * r) then
+                x, y, z = ux * r, uy * r, uz * r
             end
-            grounded = false
-            standR = 0
+            local vn = max(vx * ux + vy * uy + vz * uz, 0)
+            vx -= ux * vn
+            vy -= uy * vn
+            vz -= uz * vn
         end
     end
 
     local feetX, feetY, feetZ = x - ux * HALF_H, y - uy * HALF_H, z - uz * HALF_H
     local moving = intent > 0.08
     local support = standR
-    if inJump then
+    if inJump and not landed then
         grounded = false
     elseif onFloor and support > 0 then
         if moving and s.tick % 4 == 0 then
@@ -575,7 +570,10 @@ local function stepOnFoot(
                 s.missDeck = 0
                 local delta = sample - support
                 if abs(delta) >= 0.22 then
-                    support += clamp(delta, -10 * h * 4, 10 * h * 4)
+                    local to = support + clamp(delta, -10 * h * 4, 10 * h * 4)
+                    if density(ux * to, uy * to, uz * to) < SURFACE then
+                        support = to
+                    end
                 end
             else
                 s.missDeck += 1
@@ -600,9 +598,8 @@ local function stepOnFoot(
             standR = 0
         end
     else
-        local sample = nil
-        if not rising and vx * ux + vy * uy + vz * uz <= 0.05 then
-            sample = Ground.deckSupport(
+        if not landed and not rising and vx * ux + vy * uy + vz * uz <= 0.05 then
+            landed = Ground.deckSupport(
                 t,
                 feetX + ux * 0.15,
                 feetY + uy * 0.15,
@@ -610,17 +607,35 @@ local function stepOnFoot(
                 HOVER,
                 1.4
             )
+            if
+                landed
+                and (
+                    abs(length(x, y, z) - landed) >= 0.5
+                    or density(ux * landed, uy * landed, uz * landed) >= SURFACE
+                )
+            then
+                landed = nil
+            end
         end
-        if sample and abs(length(x, y, z) - sample) < 0.5 then
+        if landed then
             if not wasGrounded then
                 s.squash = 0.3
             end
-            x, y, z = ux * sample, uy * sample, uz * sample
+            x, y, z = ux * landed, uy * landed, uz * landed
             local vn = vx * ux + vy * uy + vz * uz
             vx -= ux * vn
             vy -= uy * vn
             vz -= uz * vn
-            standR = sample
+            -- Feet on the ground: nothing slides on faster than it can run.
+            local speed = length(vx, vy, vz)
+            if speed > WALK_SPEED then
+                local k = WALK_SPEED / speed
+                vx *= k
+                vy *= k
+                vz *= k
+            end
+            airT = min(airT, 0)
+            standR = landed
             s.missDeck = 0
             grounded = true
         else
@@ -641,9 +656,10 @@ local function stepOnFoot(
                 dx, dy, dz = -dx, -dy, -dz
             end
             if density(x + dx * BODY_RAD, y + dy * BODY_RAD, z + dz * BODY_RAD) >= SURFACE then
-                x -= dx * 0.35
-                y -= dy * 0.35
-                z -= dz * 0.35
+                local ox, oy, oz = x - dx * 0.35, y - dy * 0.35, z - dz * 0.35
+                if not Ground.blocked(t, KNEE, HALF_H, ox, oy, oz) then
+                    x, y, z = ox, oy, oz
+                end
                 local into = vx * dx + vy * dy + vz * dz
                 if into > 0 then
                     vx -= dx * into

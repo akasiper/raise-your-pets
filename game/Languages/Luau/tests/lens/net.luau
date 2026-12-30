@@ -132,14 +132,17 @@ end
 -- ── A key shows in the frame it is pressed in ───────────────────────────────
 
 -- The same frame twice from the same state, with and without the key: is there a difference?
-local function answers(client, keys)
+-- `held`: keys that are down both times, for one that only changes what another does.
+local function answers(client, keys, held)
     local Prediction = client.lens("LensStream/Prediction")
     local views = {}
     for i, change in { {}, keys } do
         local c = clone(client.Client.prediction)
-        local raw = table.clone(client.last or idle())
-        for k, v in change do
-            raw[k] = v
+        local raw = idle()
+        for _, down in { held or {}, change } do
+            for k, v in down do
+                raw[k] = v
+            end
         end
         raw.yawAbs, raw.pitchAbs =
             c.live.yaw + (raw.turn or 0), c.live.pitch / 8192 + (raw.tilt or 0)
@@ -159,23 +162,35 @@ local function answers(client, keys)
         + math.abs(a.camPitch - b.camPitch)
         + (a.camRot.LookVector - b.camRot.LookVector).Magnitude
         + (if a.flags ~= b.flags then 1 else 0)
+        + math.abs(a.gear - b.gear)
     return change
 end
 
-do
-    print("-- first frame after a key, 300 ms round trip")
-    local server, a = session({}, { { rtt = 0.3, jitter = 0.05, loss = 0 } })
-    local onFoot = {
-        walk = { moveZ = 1 },
-        ["walk sideways"] = { moveX = 1 },
-        jump = { jump = true },
-        ["shift lock"] = { shiftLock = true },
-        ["shift lock strafe"] = { shiftLock = true, moveX = 1 },
-        zoom = { zoom = 1 },
-        ["look around"] = { turn = 500 },
-        ["look up"] = { tilt = 0.05 },
-        ["board ship"] = { interact = true },
+-- Every action must show in the very next frame: in a frame with a tick and in one between ticks,
+-- so four frames in a row are tried, with `keep` going on in between.
+local function allAnswer(server, client, actions, keep, link)
+    local least = {}
+    for _ = 1, 4 do
+        play(server, FRAME, keep)
+        for name, action in actions do
+            local change = answers(client, action[1], action[2])
+            least[name] = math.min(least[name] or math.huge, change)
+        end
+    end
+    for name, change in least do
+        check(`{link}: shows in the next frame: {name}`, change > 1e-5, change)
+    end
+end
+
+for _, l in
+    {
+        { name = " 50 ms", rtt = 0.05, jitter = 0.01, loss = 0 },
+        { name = "150 ms", rtt = 0.15, jitter = 0.03, loss = 0 },
+        { name = "300 ms", rtt = 0.3, jitter = 0.05, loss = 0 },
     }
+do
+    print(`-- first frame after a key, {l.name} round trip`)
+    local server, a = session({}, { l })
     local walkToShip = function()
         local v = drawn(a)
         local to = v.ship.pos - v.pos
@@ -190,10 +205,20 @@ do
     end
     play(server, 12, walkToShip)
     play(server, 1, still)
-    check("near the ship", bit32.btest(drawn(a).flags, 256))
-    for name, keys in onFoot do
-        check("shows at once: " .. name, answers(a, keys) > 1e-5, answers(a, keys))
-    end
+    check(l.name .. ": near the ship", bit32.btest(drawn(a).flags, 256))
+    allAnswer(server, a, {
+        walk = { { moveZ = 1 } },
+        ["walk back"] = { { moveZ = -1 } },
+        ["walk sideways"] = { { moveX = 1 } },
+        jump = { { jump = true } },
+        ["shift lock"] = { { shiftLock = true } },
+        ["shift lock strafe"] = { { moveX = 1 }, { shiftLock = true } },
+        ["zoom in"] = { { zoom = -1 } },
+        ["zoom out"] = { { zoom = 1 } },
+        ["look around"] = { { turn = 500 } },
+        ["look up"] = { { tilt = 0.05 } },
+        ["board ship"] = { { interact = true } },
+    }, still, l.name)
     local pressed = false
     local seconds = 0
     play(server, 2, function()
@@ -206,28 +231,12 @@ do
             seconds += FRAME
         end
     end)
-    check("Lumina agrees that the player flies", LUMINA.player(A).piloted)
+    check(l.name .. ": Lumina agrees that the player flies", LUMINA.player(A).piloted)
     print(string.format("Lumina itself knew %.0f ms after the key", seconds * 1000))
-    local fly = { moveZ = 1, ascend = 1 }
-    play(server, 3, function()
+    local function fly()
         local k = idle()
-        k.moveZ, k.ascend = fly.moveZ, fly.ascend
+        k.moveZ, k.ascend = 1, 1
         return k
-    end)
-    a.last = idle()
-    for name, keys in
-        {
-            thrust = { moveZ = 1 },
-            boost = { moveZ = 1, boost = true },
-            climb = { ascend = 1 },
-            dive = { ascend = -1 },
-            ["roll the ship"] = { roll = 1, rollSensitivity = 3 },
-            gear = { moveZ = 1, gear = 4 },
-            ["steer"] = { turn = 800 },
-            ["leave the ship"] = { interact = true },
-        }
-    do
-        check("shows at once: " .. name, answers(a, keys) > 1e-5, answers(a, keys))
     end
     -- Longer than the wire can count (4.2 s).
     local stats = a.Client.prediction.p.stats
@@ -239,7 +248,24 @@ do
     end)
     corrections = stats.corrections - corrections
     check("holding a roll for long is no difference", corrections <= 2, corrections)
-    quiet("first frame", server)
+    play(server, 3, fly)
+    allAnswer(server, a, {
+        thrust = { { moveZ = 1 } },
+        reverse = { { moveZ = -1 } },
+        strafe = { { moveX = 1 } },
+        boost = { { boost = true }, { moveZ = 1 } },
+        climb = { { ascend = 1 } },
+        dive = { { ascend = -1 } },
+        ["roll left"] = { { roll = -1, rollSensitivity = 3 } },
+        ["roll right"] = { { roll = 1, rollSensitivity = 3 } },
+        gear = { { gear = 4 }, { moveZ = 1 } },
+        ["gear while boosting"] = { { gear = 4 }, { moveZ = 1, boost = true } },
+        steer = { { turn = 800 } },
+        ["look up in the ship"] = { { tilt = 0.05 } },
+        ["zoom in the ship"] = { { zoom = 1 } },
+        ["leave the ship"] = { { interact = true } },
+    }, fly, l.name)
+    quiet(l.name .. " first frame", server)
 end
 
 -- ── Corrections, traffic and smoothness over real links ─────────────────────

@@ -4,9 +4,10 @@
 # and arrives through the Lens stream protocol
 # (siper-studios-lumina-engine WebAssembly/Rust/docs/lens-stream-protocol.md).
 #
-# One exception: Shared/LensPredict may hold movement code, to guess the next state while
-# Lumina's answer travels. Lumina's state always replaces the guess, so that folder must stay
-# pure arithmetic: it can not send, store or create anything.
+# One exception: Shared/LensPredict may hold movement code, and move vertices of Lumina's meshes
+# under a terraform, to guess the next state while Lumina's answer travels. Lumina's state always
+# replaces the guess, so that folder must stay pure arithmetic: it can not send, store or create
+# anything.
 #
 # Fails when
 #   1. LensRenderer contains a module outside the render allowlist,
@@ -29,7 +30,7 @@ PREDICT_DIRS=(
   "game/Languages/Luau/code/ReplicatedStorage/Shared/LensPredict"
   "game/output/ReplicatedStorage/Shared/LensPredict"
 )
-PREDICT_ALLOW="Field Ground Motion Ring View Predictor"
+PREDICT_ALLOW="Dent Field Ground Motion Ring View Predictor"
 # The only files that may use the predictor: the client stream, the relay and its peer store.
 PREDICT_HOSTS="LensStream/Client.luau LensStream/Prediction.luau LensStream/Peers.luau Services/LensStreamRelay.service.server.luau"
 PREDICT_EFFECTS='GetService|HttpService|FireServer|FireClient|FireAllClients|InvokeServer|InvokeClient|RemoteEvent|DataStore|MemoryStore|Instance\.new|SetAttribute|_G\b|shared\.|workspace|task\.|RequestAsync'

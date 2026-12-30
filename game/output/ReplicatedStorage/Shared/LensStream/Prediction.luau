@@ -10,6 +10,7 @@
 -- (a new epoch), as if the lost time never happened on this side.
 
 local LensPredict = script.Parent.Parent:WaitForChild("LensPredict")
+local Dent = require(LensPredict:WaitForChild("Dent"))
 local Field = require(LensPredict:WaitForChild("Field"))
 local Predictor = require(LensPredict:WaitForChild("Predictor"))
 local Sim = require(script.Parent.Sim)
@@ -101,8 +102,9 @@ function Prediction.edited(c: Prediction, cells: { number }?, replace: boolean, 
     end
 end
 
--- Shows this player's own terraform to the predictor right away. Returns its number, or nil when
--- the ray hits nothing (or the controls are locked).
+-- Shows this player's own terraform to the predictor right away. Returns its number and what it
+-- does to the meshes (LensPredict.Dent), or nil when the ray hits nothing (or the controls are
+-- locked).
 function Prediction.dig(
     c: Prediction,
     add: boolean,
@@ -110,18 +112,19 @@ function Prediction.dig(
     eye: Vector3,
     dir: Vector3,
     now: number
-): number?
+): (number?, any)
     if c.locked or not c.started then
-        return nil
+        return nil, nil
     end
     local x, y, z = Predictor.raycast(c.field, eye.X, eye.Y, eye.Z, dir.X, dir.Y, dir.Z)
     if not x then
-        return nil
+        return nil, nil
     end
+    local stroke = Dent.stroke(c.field, x, y, z, add, brush)
     c.digs += 1
     c.digAt = now
     c.field.guessBrush(c.digs, x, y, z, add, brush)
-    return c.digs
+    return c.digs, stroke
 end
 
 local function clearInputs(c: Prediction)
@@ -185,7 +188,14 @@ function Prediction.receive(c: Prediction, s: any, now: number)
     end
     c.serverTick = s.serverTick
     if not c.started then
-        if s.count > 0 and s.status ~= Sim.STALLED then
+        if s.status == Sim.STALLED then
+            -- Lumina still holds an outage from before this join and continues only once it hears
+            -- from the player. Without a probe both sides would wait for each other forever.
+            if not c.locked then
+                c.p.tick = s.serverTick
+                lock(c, now)
+            end
+        elseif s.count > 0 then
             resume(c, s, now)
         end
         return
@@ -245,7 +255,7 @@ end
 -- Runs the ticks due after `dt` more seconds and sends their inputs through `fire`.
 function Prediction.advance(c: Prediction, now: number, dt: number, fire: (buffer) -> ())
     local p = c.p
-    if not p or not c.started then
+    if not p or not (c.started or c.locked) then
         return
     end
     c.carry += dt * HZ * c.rate
@@ -300,5 +310,7 @@ function Prediction.frame(c: Prediction, dt: number): any
 end
 
 Prediction.playerScale = Predictor.playerScale
+Prediction.dent = Dent.apply
+Prediction.DIG_TIMEOUT = DIG_TIMEOUT
 
 return Prediction

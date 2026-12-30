@@ -729,6 +729,10 @@ local function startLensViewport()
 		dragging = false
 		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
 	end
+	--* Shift lock holds the mouse at the centre, except while the settings panel needs clicking. 
+	local mouseLocked = function()
+		return shiftLockActive and not settingsHud.isOpen()
+	end
 	local terraformAt = function(gx, gy)
 		if terraformTool ~= "add" and terraformTool ~= "remove" then
 			return nil
@@ -761,6 +765,16 @@ local function startLensViewport()
 		})
 		netTerraformSent += 1
 	end
+	local clicked = false
+	local click = function(input)
+		inClicks += 1
+		log.trace("input", "click", {
+			tool = terraformTool,
+			x = input.Position.X,
+			y = input.Position.Y,
+		})
+		terraformAt(input.Position.X, input.Position.Y)
+	end
 	UserInputService.InputBegan:Connect(function(input, processed)
 		if processed then
 			return nil
@@ -770,6 +784,11 @@ local function startLensViewport()
 			pressButton = kind
 			pressAt = Vector2.new(input.Position.X, input.Position.Y)
 			dragging = false
+			-- A locked mouse looks around without a drag, so the press is already the click.
+			clicked = mouseLocked() and kind == Enum.UserInputType.MouseButton1
+			if clicked then
+				click(input)
+			end
 		elseif input.KeyCode == Enum.KeyCode.Space and not piloting then
 			jumpQueued = true
 			inJumps += 1
@@ -792,14 +811,8 @@ local function startLensViewport()
 		local wasDrag = dragging
 		local button = pressButton
 		endDrag()
-		if not wasDrag and button == Enum.UserInputType.MouseButton1 then
-			inClicks += 1
-			log.trace("input", "click", {
-				tool = terraformTool,
-				x = input.Position.X,
-				y = input.Position.Y,
-			})
-			terraformAt(input.Position.X, input.Position.Y)
+		if not wasDrag and not clicked and button == Enum.UserInputType.MouseButton1 then
+			click(input)
 		end
 	end)
 	-- Right Shift toggles shift lock (on foot and in the ship) once Settings allows it. Bound
@@ -839,10 +852,6 @@ local function startLensViewport()
 		end
 		return Enum.ContextActionResult.Sink
 	end, false, Enum.ContextActionPriority.High.Value + 1, Enum.KeyCode.Space)
-	--* Shift lock holds the mouse at the centre, except while the settings panel needs clicking. 
-	local mouseLocked = function()
-		return shiftLockActive and not settingsHud.isOpen()
-	end
 	UserInputService.InputChanged:Connect(function(input, processed)
 		if input.UserInputType == Enum.UserInputType.MouseMovement and mouseLocked() then
 			yaw += input.Delta.X * DRAG_RADIANS_PER_PIXEL * 0.5
@@ -974,6 +983,10 @@ local function startLensViewport()
 	local physicsMs = 0
 	local lastInfo
 	local lastBandInfo
+	local stepDrawn = false
+	local pictures = 0
+	local picturesInStep = 0
+	local pictureMsEma = 0
 	--* Frame source, formatted only when the stats panel or render_stats reads it. 
 	local lastSourceKind = "lens-renderer"
 	local lastSourceFrameId = 0
@@ -1035,6 +1048,7 @@ local function startLensViewport()
 		pending = nil
 	end
 	--* `fresh` already holds a frame (or gets one this frame), so the swap never shows black. 
+	local presentFrom
 	local promote = function(fresh, nextBands)
 		log.emit("render", "render_resolution_change", {
 			from = `{frameW}x{frameH}`,
@@ -1052,6 +1066,7 @@ local function startLensViewport()
 		frameW = fresh.width
 		frameH = fresh.height
 		session:resize(frameW, frameH)
+		presentFrom(nextBands)
 		lastBandInfo = nil
 		lastInfo = nil
 		local now = os.clock()
@@ -1059,6 +1074,35 @@ local function startLensViewport()
 		fpsFrames = 0
 		resCheckAt = now
 	end
+	--* A finished frame goes on the screen at once: in the render step it was made for, if the bands made it. 
+	local showBandFrame = function(frame, info)
+		surface:write(frame)
+		lastBandInfo = info
+		lastInfo = nil
+		lastSourceKind = "bands"
+		lastSourceFrameId = info.frameId
+	end
+	presentFrom = function(pool)
+		if not pool then
+			return nil
+		end
+		pool.present = function(frame, info)
+			if pool ~= bands or renderer == "gpu" or (udpFrame and os.clock() - udpAt < UDP_STALE_SECONDS) then
+				return nil
+			end
+			showBandFrame(frame, info)
+			pictures += 1
+			if not stepDrawn then
+				picturesInStep += 1
+			end
+			pictureMsEma += (info.latencyMs - pictureMsEma) * 0.1
+		end
+	end
+	presentFrom(bands)
+	-- Fires after rendering: a frame finished before it was drawn in its own render step.
+	RunService.PreAnimation:Connect(function()
+		stepDrawn = true
+	end)
 	requestSize = function(w, h)
 		if pending and pending.surface.width == w and pending.surface.height == h then
 			return true
@@ -1097,6 +1141,7 @@ local function startLensViewport()
 	end
 	RunService.RenderStepped:Connect(function(dt)
 		local now = os.clock()
+		stepDrawn = false
 		fpsFrames += 1
 		frameMsEma += (dt * 1000 - frameMsEma) * 0.1
 		fpsMin = math.min(fpsMin, 1 / math.max(dt, 1e-3))
@@ -1264,11 +1309,7 @@ local function startLensViewport()
 			if bands and bands.isReady() then
 				local frame, info = bands.tick()
 				if frame and info then
-					surface:write(frame)
-					lastBandInfo = info
-					lastInfo = nil
-					lastSourceKind = "bands"
-					lastSourceFrameId = info.frameId
+					showBandFrame(frame, info)
 				end
 			else
 				local frame, info = session:render()
@@ -1613,6 +1654,10 @@ local function startLensViewport()
 				fields.band_threads = bands.count
 				fields.band_parallelism = log.round(load.parallelism, 2)
 				fields.band_queueing = log.round(load.queueing, 2)
+				fields.picture_ms = log.round(pictureMsEma, 2)
+				fields.picture_in_step = log.round(picturesInStep / math.max(pictures, 1), 2)
+				pictures = 0
+				picturesInStep = 0
 			end
 			if pending then
 				fields.switching_to = `{pending.surface.width}x{pending.surface.height}`
