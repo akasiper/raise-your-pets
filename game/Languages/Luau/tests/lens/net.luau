@@ -549,7 +549,7 @@ do
     quiet("wrong guess", server)
 end
 
--- ── Whom rock holds in the air is shown where they are ──────────────────────
+-- ── Whom a thin ledge catches in the air gets free ──────────────────────────
 
 do
     print("-- Lumina puts a falling player on a thin ledge, 50 ms round trip")
@@ -561,23 +561,32 @@ do
         return k
     end)
     play(server, 1.6, still) -- on the way down again
-    -- The ledge is between the middle of the body and the head: Lumina lets nobody fall from there
-    -- and their speed grows. (Once Lumina does, this is a fall like any other.)
+    -- The ledge is between the middle of the body and the head. Lumina used to hold players there
+    -- for ever, with a growing speed.
+    local ledge = { x = 14.765126311645686, y = 100169.06108881562, z = -26.13402735627889 }
     local p = LUMINA.player(B)
-    LUMINA.shove(B, 14.765126311645686 - p.x, 100169.06108881562 - p.y, -26.13402735627889 - p.z)
-    play(server, 6, still)
+    LUMINA.shove(B, ledge.x - p.x, ledge.y - p.y, ledge.z - p.z)
+    local at, landed = clock, nil
+    play(server, 4, still, function()
+        if not landed and LUMINA.player(B).grounded then
+            landed = clock - at
+        end
+    end)
     local worst = 0
-    play(server, 6, still, function()
+    play(server, 2, still, function()
         worst = math.max(worst, (peerOff(a, b)))
     end)
+    local lower = ledge.y - LUMINA.player(B).y
     print(
         string.format(
-            "after 12 s their speed is %.0f m/s; the other screen shows them at most %.2f m off",
-            drawn(b).vel.Magnitude,
+            "landed after %.2f s, %.1f m below the ledge; the other screen shows them at most %.2f m off",
+            landed or 0,
+            lower,
             worst
         )
     )
-    check("rock still holds them with a growing speed", drawn(b).vel.Magnitude > 100)
+    check("the ledge lets them go and they land below it", landed ~= nil and landed < 3 and lower > 2, lower)
+    check("they stand still", drawn(b).vel.Magnitude < 0.01 and off(b) < 0.05, off(b))
     check("the other screen shows them where they are", worst < 0.15, worst)
     quiet("ledge", server)
 end

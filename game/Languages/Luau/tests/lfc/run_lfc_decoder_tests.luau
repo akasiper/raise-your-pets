@@ -1,4 +1,4 @@
--- Golden-vector tests for ReplicatedStorage/Shared/Codec/LuminaFrameDecoder.
+-- Golden-vector tests for ReplicatedStorage/Shared/LuminaFrameDecoder.
 --
 --   luau game/Languages/Luau/tests/lfc/run_lfc_decoder_tests.luau
 --
@@ -6,24 +6,24 @@
 -- LibwebpVectors.luau from gen_libwebp_vectors.py. Every decoded frame must hash to the
 -- CRC-32 the encoder (or libwebp) recorded.
 
-local Api = require("../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Api")
+local Api = require("../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/Api")
 local Lfc = Api.build({
-    Crc32 = require("../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Crc32"),
-    Rans = require("../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Rans"),
-    Lz4 = require("../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Lz4"),
-    PackBits = require("../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/PackBits"),
-    Qoi = require("../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Qoi"),
-    PngFilter = require("../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/PngFilter"),
-    Palette = require("../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Palette"),
+    Crc32 = require("../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/Crc32"),
+    Rans = require("../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/Rans"),
+    Lz4 = require("../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/Lz4"),
+    PackBits = require("../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/PackBits"),
+    Qoi = require("../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/Qoi"),
+    PngFilter = require("../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/PngFilter"),
+    Palette = require("../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/Palette"),
     QuantumAlpha = require(
-        "../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/QuantumAlpha"
+        "../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/QuantumAlpha"
     ),
-    Dct = require("../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Dct"),
-    Vp8l = require("../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Vp8l"),
-    Base90 = require("../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Base90"),
-    Packet = require("../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Packet"),
+    Dct = require("../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/Dct"),
+    Vp8l = require("../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/Vp8l"),
+    Base90 = require("../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/Base90"),
+    Packet = require("../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/Packet"),
 })
-local Vp8l = require("../../code/ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Vp8l")
+local Vp8l = require("../../code/ReplicatedStorage/Shared/LuminaFrameDecoder/Vp8l")
 local Golden = require("./LfcGoldenVectors")
 local Libwebp = require("./LibwebpVectors")
 

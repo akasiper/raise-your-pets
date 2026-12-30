@@ -1,4 +1,4 @@
--- Compiled from Luau: ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Lz4.luau
+-- Compiled from Luau: ReplicatedStorage/Shared/LuminaFrameDecoder/Lz4.luau
 -- Pass-through Luau -> Luau compiler (source files are copied/normalized, not replaced with stubs)
 
 --!native

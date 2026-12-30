@@ -383,6 +383,209 @@ function Ground.escape(
     return ux * r, uy * r, uz * r
 end
 
+-- A fall that moves less than this in a tick may be held by rock.
+Ground.HELD_STEP = 0.1
+-- Ticks of falling looked at ahead, and how far the body may stray in them and still be held.
+local HELD_TICKS, HELD_REACH = 10, 0.3
+-- Spacing of the samples along the body and along the way off a lip, the steps sideways a held
+-- body looks for a way down, the steps down the way has to be open there, and the samples along
+-- the body.
+local LIP_STEP, LIP_STEPS, LIP_DROPS, LIP_SAMPLES = 0.125, 12, 5, 16
+
+-- Whether rock holds the body at (x, y, z) in the air for good: falling on for several ticks
+-- neither lands nor gets anywhere. Needs no memory of earlier ticks.
+function Ground.held(
+    t: Terrain,
+    low: number,
+    top: number,
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    g: number,
+    h: number,
+    hover: number
+): boolean
+    local ux, uy, uz = unit(x, y, z)
+    -- In weak gravity every fall starts this slowly.
+    if g * h * h * HELD_TICKS * HELD_TICKS * 0.5 < HELD_REACH * 2 then
+        return false
+    end
+    local d = t.density
+    local sink = min(vx * ux + vy * uy + vz * uz, 0)
+    local px, py, pz = x, y, z
+    vx, vy, vz = ux * sink, uy * sink, uz * sink
+    local gx, gy, gz = ux * g * h, uy * g * h, uz * g * h
+    for _ = 1, HELD_TICKS do
+        vx -= gx
+        vy -= gy
+        vz -= gz
+        local qx, qy, qz = unit(px, py, pz)
+        -- Without its top under a low ceiling.
+        local head: number? = top
+        if d(px + qx * top, py + qy * top, pz + qz * top) >= SURFACE then
+            head = nil
+        end
+        local landed
+        px, py, pz, vx, vy, vz, landed =
+            Ground.travel(t, low, head, px, py, pz, vx, vy, vz, h, hover)
+        if landed then
+            return false
+        end
+        local mx, my, mz = px - x, py - y, pz - z
+        if sqrt(mx * mx + my * my + mz * mz) > HELD_REACH then
+            return false
+        end
+    end
+    return true
+end
+
+-- Which samples along the body at (x, y, z) are in rock, one bit each.
+local function column(t: Terrain, low: number, top: number, x: number, y: number, z: number): number
+    local d = t.density
+    local ux, uy, uz = unit(x, y, z)
+    local bits = 0
+    for k = 0, LIP_SAMPLES do
+        local at = low + (top - low) * (k / LIP_SAMPLES)
+        if d(x + ux * at, y + uy * at, z + uz * at) >= SURFACE then
+            bits = bit32.bor(bits, bit32.lshift(1, k))
+        end
+    end
+    return bits
+end
+
+-- Whether the body can fall LIP_DROPS steps from (x, y, z) through open air.
+local function openBelow(
+    t: Terrain,
+    low: number,
+    top: number,
+    x: number,
+    y: number,
+    z: number
+): boolean
+    local ux, uy, uz = unit(x, y, z)
+    for k = 1, LIP_DROPS do
+        local d = k * LIP_STEP
+        if blocked(t, low, top, x - ux * d, y - uy * d, z - uz * d) then
+            return false
+        end
+    end
+    return true
+end
+
+-- The nearest place beside (x, y, z) from where the body falls on, or nil. The way there runs
+-- through open air: the centre crosses no rock, and no rock enters the body that was not in it
+-- before.
+function Ground.slip(
+    t: Terrain,
+    low: number,
+    top: number,
+    x: number,
+    y: number,
+    z: number,
+    sx: number,
+    sy: number,
+    sz: number
+): (number?, number, number)
+    local d = t.density
+    local ux, uy, uz = unit(x, y, z)
+    local ax, ay, az = unit(sy * uz - sz * uy, sz * ux - sx * uz, sx * uy - sy * ux)
+    local cx, cy, cz = unit(sx + ax, sy + ay, sz + az)
+    local ex, ey, ez = unit(sx - ax, sy - ay, sz - az)
+    local wx = { sx, -sx, ax, -ax, cx, -cx, ex, -ex }
+    local wy = { sy, -sy, ay, -ay, cy, -cy, ey, -ey }
+    local wz = { sz, -sz, az, -az, cz, -cz, ez, -ez }
+    local inside = table.create(8, column(t, low, top, x, y, z))
+    local open = table.create(8, true)
+    for k = 1, LIP_STEPS do
+        local far = k * LIP_STEP
+        for i = 1, 8 do
+            if open[i] then
+                local dx, dy, dz = wx[i], wy[i], wz[i]
+                local tx, ty, tz = x + dx * far, y + dy * far, z + dz * far
+                local now = column(t, low, top, tx, ty, tz)
+                if bit32.btest(now, bit32.bnot(inside[i])) or d(tx, ty, tz) >= SURFACE then
+                    open[i] = false
+                else
+                    inside[i] = now
+                    if
+                        now == 0
+                        and not blocked(t, low, top, tx, ty, tz)
+                        and openBelow(t, low, top, tx, ty, tz)
+                    then
+                        -- A little further out where there is room, so the lip does not catch again.
+                        local two = LIP_STEP * 2
+                        local mx, my, mz = tx + dx * two, ty + dy * two, tz + dz * two
+                        if
+                            column(
+                                    t,
+                                    low,
+                                    top,
+                                    tx + dx * LIP_STEP,
+                                    ty + dy * LIP_STEP,
+                                    tz + dz * LIP_STEP
+                                )
+                                == 0
+                            and column(t, low, top, mx, my, mz) == 0
+                            and openBelow(t, low, top, mx, my, mz)
+                        then
+                            return mx, my, mz
+                        end
+                        return tx, ty, tz
+                    end
+                end
+            end
+        end
+    end
+    return nil, 0, 0
+end
+
+-- The radius to stand at when there is no way off a lip: `hover` over the rock in the lower body,
+-- or as far up toward it as the centre gets through open air. Where even that leaves the lowest
+-- point in rock, or there is no such rock, the body stays where it is.
+function Ground.perch(
+    t: Terrain,
+    low: number,
+    x: number,
+    y: number,
+    z: number,
+    hover: number
+): number
+    local density = t.density
+    local r = sqrt(x * x + y * y + z * z)
+    local ux, uy, uz = x / r, y / r, z / r
+    local d = LIP_STEP
+    while d <= LIP_STEP - low do
+        local under = r - d
+        if density(ux * under, uy * under, uz * under) >= SURFACE then
+            local lo, hi = under, under + LIP_STEP
+            for _ = 1, 10 do
+                local mid = (lo + hi) * 0.5
+                if density(ux * mid, uy * mid, uz * mid) >= SURFACE then
+                    lo = mid
+                else
+                    hi = mid
+                end
+            end
+            local stand = hi + hover
+            local at = r
+            while at < stand do
+                local higher = min(at + LIP_STEP, stand)
+                if density(ux * higher, uy * higher, uz * higher) >= SURFACE then
+                    break
+                end
+                at = higher
+            end
+            local knee = at + low
+            return if density(ux * knee, uy * knee, uz * knee) >= SURFACE then r else at
+        end
+        d += LIP_STEP
+    end
+    return r
+end
+
 -- Density ray-march (Lumina `raycast`): first solid hit of a terraform pick ray, or nil.
 function Ground.raycast(
     t: Terrain,

@@ -4,12 +4,7 @@
 -- u16 count, then count x { LEN, message }. With flag bit 0 the body is u32 raw length + one LZ4
 -- block. Messages are read in place: `each` hands out offsets into the frame, never copies.
 
-local Lz4 = require(
-    script.Parent.Parent
-        :WaitForChild("Codec")
-        :WaitForChild("LuminaFrameDecoder")
-        :WaitForChild("Lz4")
-)
+local Lz4 = require(script.Parent.Parent:WaitForChild("LuminaFrameDecoder"):WaitForChild("Lz4"))
 local Wire = require(script.Parent.Wire)
 
 local Frame = {}

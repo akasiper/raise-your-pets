@@ -76,14 +76,49 @@ type Clusters = {
     cx: { number },
     cy: { number },
     cz: { number },
-    radius: { number },
-    verts: { { number } }, -- 0-based vertex offsets (index * 3) used by each cluster
+    hx: { number }, -- half extents of the cluster's bounding box
+    hy: { number },
+    hz: { number },
+    verts: { { number } }, -- 1-based indices of the vertices used by each cluster
     ofTri: { number }, -- cluster per triangle
     runs: { number }, -- first triangle, last triangle, cluster (consecutive, in mesh order)
 }
 
+-- Fits cluster `ci`'s bounding box to the given vertices. Terrain is flat, so a box holds far
+-- less empty space than a sphere and fewer clusters outside a row band are walked.
+local function fitBox(cl: Clusters, ci: number, verts: { number })
+    local minX, minY, minZ = math.huge, math.huge, math.huge
+    local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
+    for _, v in cl.verts[ci] do
+        local o = v * 3
+        local x, y, z = verts[o - 2], verts[o - 1], verts[o]
+        if x < minX then
+            minX = x
+        end
+        if x > maxX then
+            maxX = x
+        end
+        if y < minY then
+            minY = y
+        end
+        if y > maxY then
+            maxY = y
+        end
+        if z < minZ then
+            minZ = z
+        end
+        if z > maxZ then
+            maxZ = z
+        end
+    end
+    cl.cx[ci], cl.cy[ci], cl.cz[ci] = (minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5
+    cl.hx[ci] = (maxX - minX) * 0.5005 + 0.01
+    cl.hy[ci] = (maxY - minY) * 0.5005 + 0.01
+    cl.hz[ci] = (maxZ - minZ) * 0.5005 + 0.01
+end
+
 -- Splits a mesh's triangles into spatial clusters (longest-axis midpoint splits of centroids),
--- each with the vertices it uses and a bounding sphere. Built once per mesh table.
+-- each with the vertices it uses and a bounding box. Built once per mesh table.
 local function clustersOf(mesh: DrawMesh): Clusters
     local cached = (mesh :: any).clusters :: Clusters?
     if cached then
@@ -105,7 +140,9 @@ local function clustersOf(mesh: DrawMesh): Clusters
         cx = {},
         cy = {},
         cz = {},
-        radius = {},
+        hx = {},
+        hy = {},
+        hz = {},
         verts = {},
         ofTri = table.create(nt, 1),
     }
@@ -170,7 +207,6 @@ local function clustersOf(mesh: DrawMesh): Clusters
             local ci = out.count + 1
             out.count = ci
             local used = {}
-            local sx, sy, sz = 0, 0, 0
             for k = lo, hi do
                 local i = order[k]
                 out.ofTri[i] = ci
@@ -178,24 +214,12 @@ local function clustersOf(mesh: DrawMesh): Clusters
                     local v = tris[j]
                     if stamp[v] ~= ci then
                         stamp[v] = ci
-                        local o = (v - 1) * 3
-                        table.insert(used, o)
-                        sx += verts[o + 1]
-                        sy += verts[o + 2]
-                        sz += verts[o + 3]
+                        table.insert(used, v)
                     end
                 end
             end
-            local n = #used
-            sx, sy, sz = sx / n, sy / n, sz / n
-            local r2 = 0
-            for _, o in used do
-                local dx, dy, dz = verts[o + 1] - sx, verts[o + 2] - sy, verts[o + 3] - sz
-                r2 = math.max(r2, dx * dx + dy * dy + dz * dz)
-            end
-            out.cx[ci], out.cy[ci], out.cz[ci] = sx, sy, sz
-            out.radius[ci] = math.sqrt(r2) * 1.001 + 0.01
             out.verts[ci] = used
+            fitBox(out, ci, verts)
         end
     end
     -- Runs of consecutive triangles in one cluster (first, last, cluster): drawing walks the
@@ -219,26 +243,10 @@ local function clustersOf(mesh: DrawMesh): Clusters
     return out
 end
 
--- Refits each cluster's bounding sphere to the mesh's current vertices (same fit as clustersOf).
+-- Refits each cluster's bounding box to the mesh's current vertices.
 local function refitClusters(cl: Clusters, verts: { number })
-    local cx, cy, cz, radius = cl.cx, cl.cy, cl.cz, cl.radius
     for ci = 1, cl.count do
-        local used = cl.verts[ci]
-        local sx, sy, sz = 0, 0, 0
-        for _, o in used do
-            sx += verts[o + 1]
-            sy += verts[o + 2]
-            sz += verts[o + 3]
-        end
-        local n = #used
-        sx, sy, sz = sx / n, sy / n, sz / n
-        local r2 = 0
-        for _, o in used do
-            local dx, dy, dz = verts[o + 1] - sx, verts[o + 2] - sy, verts[o + 3] - sz
-            r2 = math.max(r2, dx * dx + dy * dy + dz * dz)
-        end
-        cx[ci], cy[ci], cz[ci] = sx, sy, sz
-        radius[ci] = math.sqrt(r2) * 1.001 + 0.01
+        fitBox(cl, ci, verts)
     end
 end
 
@@ -260,7 +268,7 @@ end
 
 -- Props arrive as new tables every frame (and as separate copies in every band worker), so
 -- their cluster partition is kept per prop id while the triangle list is unchanged and only
--- the bounding spheres follow the moved vertices. Any partition culls exactly.
+-- the bounding boxes follow the moved vertices. Any partition culls exactly.
 local function propClustersOf(cache: { [number]: any }, mesh: DrawMesh, id: number): Clusters
     local entry = cache[id]
     if entry and entry.vertCount == mesh.vertCount and sameTris(entry.tris, mesh.tris) then
@@ -295,9 +303,14 @@ function PlanetDraw.draw(
     local rx, ry, rz = view.rx, view.ry, view.rz
     local ux, uy, uz = view.ux, view.uy, view.uz
     local sx, sy = 1 / view.tanX, 1 / view.tanY
-    local scratch = (target :: any).scratch or {}
+    -- Projected x, y and 1/w per vertex, indexed like the triangle list.
+    local screenX = (target :: any).screenX or {}
+    local screenY = (target :: any).screenY or {}
+    local screenIw = (target :: any).screenIw or {}
     local skipV = (target :: any).skipV or {}
-    (target :: any).scratch = scratch;
+    (target :: any).screenX = screenX;
+    (target :: any).screenY = screenY;
+    (target :: any).screenIw = screenIw;
     (target :: any).skipV = skipV
     local raster = Comic.rasterScreen
     local W, H = target.width, target.height
@@ -390,6 +403,59 @@ function PlanetDraw.draw(
         )
     end
 
+    local afx, afy, afz = math.abs(fx), math.abs(fy), math.abs(fz)
+    local aux, auy, auz = math.abs(ux), math.abs(uy), math.abs(uz)
+    local arx, ary, arz = math.abs(rx), math.abs(ry), math.abs(rz)
+    -- The same test for a box (world centre, half extents), through the view-space box around it.
+    local function culledBox(
+        cx: number,
+        cy: number,
+        cz: number,
+        hx: number,
+        hy: number,
+        hz: number,
+        bias: number
+    ): boolean
+        local dx, dy, dz = cx - ex, cy - ey, cz - ez
+        local vw = dx * fx + dy * fy + dz * fz
+        local ew = hx * afx + hy * afy + hz * afz
+        local nearW, farW = vw - ew, vw + ew
+        if farW < near then
+            return true
+        end
+        local vy = dx * ux + dy * uy + dz * uz
+        local eh = hx * aux + hy * auy + hz * auz
+        local low, high = vy - eh, vy + eh
+        if
+            low > (if bandTop > 0 then farW else nearW) * bandTop
+            or high < (if bandBottom > 0 then nearW else farW) * bandBottom
+        then
+            return true
+        end
+        local vx = dx * rx + dy * ry + dz * rz
+        local es = hx * arx + hy * ary + hz * arz
+        local side = farW * tanX + es
+        if vx > side or -vx > side then
+            return true
+        end
+        if nearW < near then
+            return false
+        end
+        local left, right = vx - es, vx + es
+        local x0 = hw + left / (if left <= 0 then nearW else farW) * xScale
+        local x1 = hw + right / (if right >= 0 then nearW else farW) * xScale
+        local y0 = hh - high / (if high >= 0 then nearW else farW) * yScale
+        local y1 = hh - low / (if low <= 0 then nearW else farW) * yScale
+        return hidden(
+            target,
+            math.clamp(x0 // 1, 0, lastX),
+            math.clamp(x1 // 1, 0, lastX),
+            math.clamp(y0 // 1, firstY, lastY),
+            math.clamp(y1 // 1, firstY, lastY),
+            bias / nearW * 1.0001
+        )
+    end
+
     -- Per-triangle material ids from mesh.mats (through matLut, default the terrain palette),
     -- or one palette index (fixedMat) for props.
     local function drawIndexed(
@@ -405,27 +471,29 @@ function PlanetDraw.draw(
         local skip2 = if skipNear then skipNear * skipNear else -1
         local cl = if prop then propClustersOf(propCache, mesh, id) else clustersOf(mesh)
         local anyOn = false
+        local ccx, ccy, ccz, chx, chy, chz = cl.cx, cl.cy, cl.cz, cl.hx, cl.hy, cl.hz
         for ci = 1, cl.count do
-            local on = not culled(cl.cx[ci], cl.cy[ci], cl.cz[ci], cl.radius[ci], bias)
+            local on = not culledBox(ccx[ci], ccy[ci], ccz[ci], chx[ci], chy[ci], chz[ci], bias)
             clusterOn[ci] = on
             if not on then
                 continue
             end
             anyOn = true
-            for _, o in cl.verts[ci] do
-                local dx, dy, dz = verts[o + 1] - ex, verts[o + 2] - ey, verts[o + 3] - ez
+            for _, v in cl.verts[ci] do
+                local o = v * 3
+                local dx, dy, dz = verts[o - 2] - ex, verts[o - 1] - ey, verts[o] - ez
                 local vw = dx * fx + dy * fy + dz * fz
                 if vw >= near then
                     local iw = 1 / vw
-                    scratch[o + 1] = ((dx * rx + dy * ry + dz * rz) * sx * iw + 1) * hw
-                    scratch[o + 2] = (1 - (dx * ux + dy * uy + dz * uz) * sy * iw) * hh
-                    scratch[o + 3] = iw * bias
+                    screenX[v] = ((dx * rx + dy * ry + dz * rz) * sx * iw + 1) * hw
+                    screenY[v] = (1 - (dx * ux + dy * uy + dz * uz) * sy * iw) * hh
+                    screenIw[v] = iw * bias
                 else
-                    scratch[o + 3] = 0
+                    screenIw[v] = 0
                 end
                 if skip2 > 0 then
-                    local qx, qy, qz = verts[o + 1] - px, verts[o + 2] - py, verts[o + 3] - pz
-                    skipV[o // 3 + 1] = qx * qx + qy * qy + qz * qz < skip2
+                    local qx, qy, qz = verts[o - 2] - px, verts[o - 1] - py, verts[o] - pz
+                    skipV[v] = qx * qx + qy * qy + qz * qz < skip2
                 end
             end
         end
@@ -434,34 +502,34 @@ function PlanetDraw.draw(
         end
         local drawn = 0
         local runs = cl.runs
+        local lut = matLut or palIdx
         for r = 1, #runs, 3 do
             if not clusterOn[runs[r + 2]] then
                 continue
             end
             for t = runs[r] * 3 - 2, runs[r + 1] * 3, 3 do
                 local a, b, c = tris[t], tris[t + 1], tris[t + 2]
-                if skip2 > 0 and (skipV[a] or skipV[b] or skipV[c]) then
-                    continue
-                end
-                local oa, ob, oc = (a - 1) * 3, (b - 1) * 3, (c - 1) * 3
-                local ia, ib, ic = scratch[oa + 3], scratch[ob + 3], scratch[oc + 3]
+                local ia, ib, ic = screenIw[a], screenIw[b], screenIw[c]
                 if ia > 0 and ib > 0 and ic > 0 then
-                    local xa, ya = scratch[oa + 1], scratch[oa + 2]
-                    local xb, yb = scratch[ob + 1], scratch[ob + 2]
-                    local xc, yc = scratch[oc + 1], scratch[oc + 2]
-                    if (xc - xa) * (yb - ya) - (yc - ya) * (xb - xa) <= 1e-9 then
-                        continue
-                    end
+                    -- Most triangles of a visible cluster miss the band's rows: test that first.
+                    local ya, yb, yc = screenY[a], screenY[b], screenY[c]
                     if
-                        (xa < 0 and xb < 0 and xc < 0)
-                        or (xa > W and xb > W and xc > W)
-                        or (ya < top and yb < top and yc < top)
+                        (ya < top and yb < top and yc < top)
                         or (ya > bottom and yb > bottom and yc > bottom)
                     then
                         continue
                     end
-                    local mat = fixedMat
-                        or (matLut or palIdx)[((mats :: { number })[(t + 2) // 3] or 1) + 1]
+                    local xa, xb, xc = screenX[a], screenX[b], screenX[c]
+                    if (xc - xa) * (yb - ya) - (yc - ya) * (xb - xa) <= 1e-9 then
+                        continue
+                    end
+                    if (xa < 0 and xb < 0 and xc < 0) or (xa > W and xb > W and xc > W) then
+                        continue
+                    end
+                    if skip2 > 0 and (skipV[a] or skipV[b] or skipV[c]) then
+                        continue
+                    end
+                    local mat = fixedMat or lut[((mats :: { number })[(t + 2) // 3] or 1) + 1]
                     drawn += 1
                     raster(
                         target,
@@ -480,9 +548,11 @@ function PlanetDraw.draw(
                         mat,
                         id
                     )
-                elseif ia > 0 or ib > 0 or ic > 0 then
-                    local mat = fixedMat
-                        or (matLut or palIdx)[((mats :: { number })[(t + 2) // 3] or 1) + 1]
+                elseif
+                    (ia > 0 or ib > 0 or ic > 0)
+                    and not (skip2 > 0 and (skipV[a] or skipV[b] or skipV[c]))
+                then
+                    local mat = fixedMat or lut[((mats :: { number })[(t + 2) // 3] or 1) + 1]
                     clipTri(verts, light, a, b, c, mat, id)
                 end
             end

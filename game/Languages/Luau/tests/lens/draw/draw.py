@@ -23,7 +23,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import run  # noqa: E402
 
-FOLDERS = ["LensPredict", "LensStream", "LensRenderer", "Codec/LuminaFrameDecoder"]
+FOLDERS = ["LensPredict", "LensStream", "LensRenderer", "LuminaFrameDecoder", run.OLD_DECODER]
 
 
 def tree(code):

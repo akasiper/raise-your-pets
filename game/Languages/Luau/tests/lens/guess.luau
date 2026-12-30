@@ -269,16 +269,36 @@ do
     run(start, 5)
     told, own = run(start, 1, { moveZ = 127 })
     check("and its first tick", own > 5 and math.abs(told - own) < 0.05, `{told} {own}`)
-    -- A thin ledge between the middle of the body and the head: Lumina holds players there, and
-    -- their speed grows.
-    told, own, moved = run(
-        player(function(h)
-            return if h > 30.6 and h < 31.02 then 1 elseif h < 31 then -4 else -1
-        end, 30),
-        60
+    -- A thin ledge between the middle of the body and the head. Without an edge to slip off the
+    -- player stands there; with one they slip off and land below.
+    local function ledge(h)
+        return if h > 30.6 and h < 31.02 then 1 elseif h < 31 then -4 else -1
+    end
+    local perched = player(ledge, 30)
+    told, own, moved = run(perched, 60)
+    check(
+        "a player held by a ledge without an edge stands there",
+        perched.state.grounded and moved == 0 and own == 0 and math.abs(perched.state.py - 450) < 0.1,
+        `{moved} {own} {perched.state.py - 420}`
     )
-    check("a player held by a ledge does not move", moved == 0 and own > 20, `{moved} {own}`)
     check("and is not told to fall", told == 0, told)
+    local freed = player(function(h, z)
+        return if z > -0.5 then ledge(h) else -1
+    end, 30)
+    run(freed, 90)
+    check(
+        "a player held by a ledge with an edge lands below it",
+        freed.state.grounded and freed.state.py < 422,
+        freed.state.py - 420
+    )
+    -- Whatever else keeps a falling player in place, others are not told they fall.
+    local kept = player(open, 30)
+    run(kept, 10)
+    local s = kept.state
+    s.vx, s.vy, s.vz = 0, -200, 0
+    local out = Predictor.newPose()
+    Predictor.pose(kept, out)
+    check("a speed the player does not move at is not told", out.vel.Magnitude < 10, out.vel.Magnitude)
     local wall = player(function(_, z)
         return if z > 5 then 1 else -1
     end, 1.15)

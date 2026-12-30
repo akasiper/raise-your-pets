@@ -79,6 +79,16 @@ function LensBands.start(
     local stride = width * 4
     local frame = buffer.create(stride * height)
     local actors: { Actor } = {}
+    -- Bands are handed out costliest first (smoothed render time of recent frames), so the
+    -- cheap ones fill the gaps at the end. Each band keeps its rows, so pixels stay the same.
+    local order: { number } = {}
+    local costMs: { number } = {}
+    local function costlier(a: number, b: number): boolean
+        if costMs[a] == costMs[b] then
+            return a < b
+        end
+        return costMs[a] > costMs[b]
+    end
     local readyCount = 0
     local failed = false
     local frameId = 0
@@ -132,6 +142,7 @@ function LensBands.start(
             buffer.copy(frame, band.y0 * stride, rows)
             pendingInfo.renderMs = math.max(pendingInfo.renderMs, ms or 0)
             sumMs += ms or 0
+            costMs[index] += ((ms or 0) - costMs[index]) * 0.2
             if startedAt and finishedAt then
                 firstStart = math.min(firstStart, startedAt)
                 lastFinish = math.max(lastFinish, finishedAt)
@@ -173,6 +184,8 @@ function LensBands.start(
         worker.Parent = actor
         actor.Parent = folder
         table.insert(actors, actor)
+        order[i] = i
+        costMs[i] = 0
     end
     -- Pools track what their own workers hold, so a new-resolution pool can warm up while
     -- the current one keeps presenting (older sessions only support one pool at a time).
@@ -223,8 +236,9 @@ function LensBands.start(
                 -- One packed buffer per frame: actor messages copy tables value by value for
                 -- every recipient, but a buffer in one block.
                 local packet = LensRenderer.PlanetBands.pack({ u = update, v = view })
-                for _, actor in actors do
-                    actor:SendMessage("frame", frameId, packet)
+                table.sort(order, costlier)
+                for _, i in order do
+                    actors[i]:SendMessage("frame", frameId, packet)
                 end
             elseif os.clock() - sentAt > STALL_SECONDS then
                 if not failed then
