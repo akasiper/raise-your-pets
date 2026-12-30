@@ -1,9 +1,9 @@
 --!strict
--- The one switch for the Lens Renderer in Raise Your Pets.
+-- The one switch for the Lens Renderer in Raise Your Pets, in Studio and on live servers alike.
 --
--- false: no lens code runs, nothing is sent to Lumina, and the game plays as it always did.
--- true:  the Lens Renderer takes over the screen and the controls and shows Lumina's planet,
---        exactly as in the Experiences Playground.
+-- true:  the Lens Renderer takes over the screen and the controls and shows Lumina's planet.
+--        Lumina gives this game no ship, cube or ball.
+-- false: no lens code runs and nothing is sent to Lumina.
 return table.freeze({
-    ENABLED = false,
+    ENABLED = true,
 })
