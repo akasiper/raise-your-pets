@@ -5,6 +5,10 @@
 -- controls lock and nothing the player does is guessed, kept or sent; only an empty input goes out
 -- now and then so Lumina notices the link is back. The session then continues from Lumina's state
 -- (a new epoch), as if the lost time never happened on this side.
+-- A frame that took long (a hitch) is no stall by itself: its ticks run at once, and Lumina gets
+-- HITCH_GRACE seconds to confirm them. A hitch longer than MAX_HITCH ticks is a stall. When Lumina
+-- did give up during a hitch, the controls lock as always, but the player is told only if the
+-- session has not gone on NOTICE_WAIT seconds after the hitch.
 
 local LensPredict = script.Parent.Parent:WaitForChild("LensPredict")
 local Dent = require(LensPredict:WaitForChild("Dent"))
@@ -19,8 +23,18 @@ local STALL = 1
 local PROBE_EVERY = 0.25
 -- Inputs already sent that every packet repeats, against loss.
 local RESEND = 3
--- Ticks one frame may catch up after a hitch; a longer hitch is a stall anyway.
+-- New ticks one packet carries; with the repeated ones it fills an INPUT_BLOCK.
 local MAX_CATCH_UP = 28
+-- A frame that owes HITCH ticks or more is a hitch. Up to MAX_HITCH ticks (1.3 s) are caught up in
+-- that same frame; after a longer one Lumina has given up on this client anyway. No ticks are
+-- ever owed to later frames.
+local HITCH, MAX_HITCH = 15, 40
+-- Seconds Lumina gets to confirm the ticks of a hitch. Given once, until it confirms again.
+local HITCH_GRACE = 0.5
+-- Seconds after a hitch before a lock it caused is shown to the player.
+local NOTICE_WAIT = 0.75
+-- Lumina refuses inputs stamped more than 15 ticks ahead of its clock.
+local MOST_AHEAD = 10
 -- Tick clock: compares how far this client runs ahead of Lumina with the first seconds of the
 -- session and corrects a drift of more than DRIFT ticks by running up to 2% faster or slower.
 local DRIFT, LEAD_SAMPLES = 2, 40
@@ -42,6 +56,12 @@ function Prediction.new(): Prediction
         serverTick = -1,
         acked = 0,
         progressAt = 0,
+        heardAt = 0,
+        ranAt = 0, -- when `advance` last ran
+        hitchedAt = nil, -- end of the last hitch that began on a healthy link
+        lockedAt = nil, -- since when the notice waits; nil until the next frame
+        quiet = false, -- this lock came from a hitch
+        hitchUntil = nil, -- end of the grace after a hitch; nil once Lumina confirmed again
         carry = 0,
         rate = 1,
         lead = 0,
@@ -139,9 +159,19 @@ local function lock(c: Prediction, now: number)
         return
     end
     c.locked = true
+    c.lockedAt = nil
+    -- Locked by Lumina while a frame stood still, or soon after one did.
+    c.quiet = c.started
+        and (
+            (now - c.ranAt >= HITCH / HZ and c.ranAt - c.progressAt <= HITCH / HZ)
+            or (c.hitchedAt ~= nil and now - c.hitchedAt < NOTICE_WAIT)
+        )
     c.lockTick = c.p.tick + 1
     c.probeAt = now
     c.stats.stalls += 1
+    -- The clock correction belongs to the session that ended. Kept over a long lock it would carry
+    -- the probes further ahead than Lumina accepts.
+    c.rate = 1
     clearInputs(c)
     -- What the player holds from here on never existed: the probe is neutral, looking where the
     -- last sent input looked.
@@ -154,13 +184,14 @@ end
 local function resume(c: Prediction, s: any, now: number)
     local p = c.p
     local tick = math.max(p.tick, s.serverTick, s.resumeTick or 0)
-    if not c.started then
+    if not c.started or tick > s.serverTick + MOST_AHEAD then
         tick = math.max(s.serverTick, s.resumeTick or 0)
     end
     Predictor.reset(p, s, tick)
     clearInputs(c)
-    c.started, c.locked = true, false
-    c.epoch, c.acked, c.progressAt = s.epoch, s.ackInput, now
+    c.started, c.locked, c.quiet = true, false, false
+    c.hitchedAt = nil
+    c.epoch, c.acked, c.progressAt, c.hitchUntil = s.epoch, s.ackInput, now, nil
     c.carry, c.rate, c.leads, c.leadWant = 0, 1, 0, nil
 end
 
@@ -183,7 +214,7 @@ function Prediction.receive(c: Prediction, s: any, now: number)
     if not c.p or s.serverTick < c.serverTick then
         return
     end
-    c.serverTick = s.serverTick
+    c.serverTick, c.heardAt = s.serverTick, now
     if not c.started then
         if s.status == Sim.STALLED then
             -- Lumina still holds an outage from before this join and continues only once it hears
@@ -209,7 +240,7 @@ function Prediction.receive(c: Prediction, s: any, now: number)
         return
     end
     if s.ackInput > c.acked then
-        c.acked, c.progressAt = s.ackInput, now
+        c.acked, c.progressAt, c.hitchUntil = s.ackInput, now, nil
     end
     if s.count > 0 then
         Predictor.confirm(c.p, s)
@@ -255,6 +286,7 @@ function Prediction.advance(c: Prediction, now: number, dt: number, fire: (buffe
     if not p or not (c.started or c.locked) then
         return
     end
+    c.ranAt = now
     c.carry += dt * HZ * c.rate
     local due = c.carry // 1
     c.carry -= due
@@ -262,11 +294,30 @@ function Prediction.advance(c: Prediction, now: number, dt: number, fire: (buffe
         c.digAt = 0
         c.field.settle()
     end
-    if not c.locked and (due > MAX_CATCH_UP or now - c.progressAt > STALL) then
-        lock(c, now)
+    if due >= HITCH and not c.locked and now - dt - c.progressAt <= HITCH / HZ then
+        c.hitchedAt = now
+    end
+    if not c.locked then
+        local silent = now - c.progressAt
+        if due > MAX_HITCH then
+            lock(c, now)
+        elseif due >= HITCH and not c.hitchUntil and silent - dt <= STALL then
+            -- Nothing could be confirmed while this frame stood still.
+            c.hitchUntil = now + HITCH_GRACE
+        end
+        if silent > STALL and not (c.hitchUntil and now < c.hitchUntil) then
+            lock(c, now)
+        end
     end
     if c.locked then
+        c.lockedAt = c.lockedAt or now
         p.tick += due
+        -- Where Lumina's clock is by now, at the latest. Probes beyond it would be refused.
+        local latest = c.serverTick + math.max(now - c.heardAt, 0) * HZ // 1 + MOST_AHEAD
+        if p.tick > latest then
+            p.tick = latest
+            c.lockTick = math.min(c.lockTick, p.tick + 1)
+        end
         if now >= c.probeAt then
             c.probeAt = now + PROBE_EVERY
             c.probe.tick = p.tick + 1
@@ -288,10 +339,19 @@ function Prediction.advance(c: Prediction, now: number, dt: number, fire: (buffe
         c.fresh += 1
         live.jump, live.interact, live.zoom, c.zoom = false, false, 0, 0
         live.boostHeld = false
+        if c.fresh == MAX_CATCH_UP then
+            send(c, fire)
+        end
     end
     if c.fresh > 0 then
         send(c, fire)
     end
+end
+
+-- Whether to tell the player that the connection is lost.
+function Prediction.lost(c: Prediction, now: number): boolean
+    -- Before the first frame after the lock the wait has not begun.
+    return c.locked and not (c.quiet and (not c.lockedAt or now - c.lockedAt < NOTICE_WAIT))
 end
 
 -- The view to draw now (LensPredict.View shape), or nil before Lumina's first state. While locked

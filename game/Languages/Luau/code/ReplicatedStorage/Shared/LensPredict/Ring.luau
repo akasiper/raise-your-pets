@@ -8,6 +8,8 @@ local Motion = require(script.Parent.Motion)
 
 local FIELDS, FLAGS = Motion.FIELDS, Motion.FLAGS
 local STATE = #FIELDS * 8 + 4
+-- `px`, with `py` and `pz` right behind it.
+local PLACE = (table.find(FIELDS, "px") :: number - 1) * 8
 local INPUT = 16
 local NONE = -1
 
@@ -114,6 +116,16 @@ function Ring.loadState(ring: any, tick: number, s: any): boolean
         s[name] = bit32.extract(bits, i - 1) == 1
     end
     return true
+end
+
+-- Where the player was in the state stored for `tick`; nil when the ring no longer holds it.
+function Ring.place(ring: any, tick: number): (number?, number, number)
+    local slot = tick % ring.size
+    if readf64(ring.ticks, slot * 8) ~= tick then
+        return nil, 0, 0
+    end
+    local b, o = ring.states, slot * STATE + PLACE
+    return readf64(b, o), readf64(b, o + 8), readf64(b, o + 16)
 end
 
 -- Whether `s` is exactly the state stored for `tick`.

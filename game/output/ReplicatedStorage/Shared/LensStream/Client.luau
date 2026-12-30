@@ -394,6 +394,11 @@ function Client.stalled(): boolean
     return prediction.locked
 end
 
+-- True when the player should be told so: not for a moment after a long frame of their own.
+function Client.lost(): boolean
+    return Prediction.lost(prediction, os.clock())
+end
+
 -- Asks the server to change the shared planet's settings (Lumina clamps them).
 function Client.sendSettings(patch: { [string]: any })
     if settingsRemote then

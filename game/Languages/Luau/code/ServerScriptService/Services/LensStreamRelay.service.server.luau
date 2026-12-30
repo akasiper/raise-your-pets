@@ -37,6 +37,11 @@ local WS_URL = ExperienceHosts.luminaWsBase() .. "/api/lumina/stream/ws"
 -- and a failed socket is retried this often (the POST path runs meanwhile).
 local WS_IN_FLIGHT = 4
 local WS_STALL = 2.0
+-- A frame of inputs alone is answered at once. Waiting much longer for it than this would let
+-- Lumina and the clients give up (after about 1 s) before the POST path takes over.
+local WS_SILENCE = 0.5
+-- A pause of this server itself is no silence of the socket: replies may be waiting to be read.
+local WS_PAUSE = 0.2
 local WS_RETRY = 30
 
 -- HttpService allows 500 requests/min per server: one tick POST per 150 ms is 400/min.
@@ -1042,6 +1047,7 @@ local ws: any = nil
 local wsRetryAt = 0
 local wsPending: { [number]: Exchange } = {}
 local wsInFlight = 0
+local wsBeat, wsGraceUntil = 0, 0
 
 local function wsDrop(why: string)
     if ws then
@@ -1101,8 +1107,29 @@ local function wsConnect()
 end
 
 local function wsTick(now: number)
+    if now - wsBeat > WS_PAUSE then
+        wsGraceUntil = now + WS_SILENCE
+    end
+    wsBeat = now
+    -- Frames are answered in order: one that carries more than inputs holds up those behind it.
+    local limit = WS_SILENCE
+    for _, ex in wsPending do
+        if
+            ex.settingsReq
+            or ex.editsReq
+            or next(ex.terraforms)
+            or #ex.resynced > 0
+            or not worldHandle
+        then
+            limit = WS_STALL
+            break
+        end
+    end
+    if now < wsGraceUntil then
+        limit = WS_STALL
+    end
     for seq, ex in wsPending do
-        if now - ex.sentAt > WS_STALL then
+        if now - ex.sentAt > limit then
             wsDrop("no reply to frame " .. seq)
             return
         end
@@ -1136,6 +1163,7 @@ local function changed(told: any, v: any): boolean
         or told.rot ~= v.rot
         or told.shipRot ~= v.ship.rot
         or told.squash ~= v.squash
+        or told.vel ~= v.vel
 end
 
 -- Tells everyone where the guesses put the players now: every new pose in the server frame its
@@ -1172,7 +1200,7 @@ local function tellPeers(now: number)
                 entry.tick = math.max(s.p.tick, entry.tick + (if moved then 1 else 0))
                 told.x, told.y, told.z, told.flags = v.x, v.y, v.z, v.flags
                 told.rot, told.shipRot, told.squash = v.rot, v.ship.rot, v.squash
-                told.piloted = piloted
+                told.vel, told.piloted = v.vel, piloted
                 s.toldAt = now
                 if entry.withShip then
                     s.toldShipAt = now

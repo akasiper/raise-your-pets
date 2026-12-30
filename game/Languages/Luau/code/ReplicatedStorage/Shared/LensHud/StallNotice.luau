@@ -22,7 +22,7 @@ function StallNotice.mount(screen: Instance)
     Instance.new("UICorner", label).CornerRadius = UDim.new(0, 8)
     label.Parent = screen
     local watch = RunService.Heartbeat:Connect(function()
-        local stalled = LensClient.stalled()
+        local stalled = LensClient.lost()
         if label.Visible ~= stalled then
             label.Visible = stalled
         end

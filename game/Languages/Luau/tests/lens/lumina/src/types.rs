@@ -305,7 +305,7 @@ pub fn install(lua: &Lua) -> Result<()> {
                     (c"__eq", c_eq),
                 ],
             );
-            ffi::lua_setuserdatametatable(l, TAG, -1);
+            ffi::lua_setuserdatametatable(l, TAG);
             table(
                 l,
                 &[
