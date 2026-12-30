@@ -27,6 +27,7 @@ export type Terrain = {
     radius: number,
     gravity: number,
     gen: number, -- bumped whenever the ground changes (Lumina `mesh_gen`)
+    props: boolean?, -- false: the world has no cube, ball or ship (nil: it has them)
     density: (x: number, y: number, z: number) -> number,
     crustDensity: (x: number, y: number, z: number) -> number,
     surfaceHeight: (x: number, y: number, z: number) -> number,
