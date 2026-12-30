@@ -14,6 +14,13 @@
 
 local Comic = {}
 
+-- Luau clients look these up on every pixel; locals keep the inner loops on the fast path.
+local readf32, writef32 = buffer.readf32, buffer.writef32
+local readu32, writeu32 = buffer.readu32, buffer.writeu32
+local readu8, writeu8 = buffer.readu8, buffer.writeu8
+local readu16, writeu16 = buffer.readu16, buffer.writeu16
+local bitExtract, bitRshift, bitBand = bit32.extract, bit32.rshift, bit32.band
+
 Comic.NEAR_W = 0.05
 Comic.HALFTONE_CELL = 4
 Comic.HATCH_PERIOD = 4
@@ -109,7 +116,7 @@ local function hidden(
             if floors[k] >= iw then
                 continue
             end
-            if buffer.readf32(iwBuf, probes[k]) < iw then
+            if readf32(iwBuf, probes[k]) < iw then
                 return false
             end
             -- That pixel was covered: look for another one, or find the tile's new floor.
@@ -119,7 +126,7 @@ local function hidden(
             local floor = math.huge
             for y = ty * TILE_H, math.min(ty * TILE_H + TILE_H - 1, t.rowMax - rowOff) do
                 for o = (y * W + left) * 4, (y * W + right) * 4, 4 do
-                    local v = buffer.readf32(iwBuf, o)
+                    local v = readf32(iwBuf, o)
                     if v < floor then
                         if v < iw then
                             probes[k] = o
@@ -382,9 +389,9 @@ local function raster(
         if lo <= hi then
             local iwv, lv = iwRow + dIwX * lo, lRow + dLX * lo
             for o = (rowIdx + lo) * 4, (rowIdx + hi) * 4, 4 do
-                if iwv > buffer.readf32(iwBuf, o) then
-                    buffer.writef32(iwBuf, o, iwv)
-                    buffer.writeu32(attrBuf, o, base + lv // 1 * 256)
+                if iwv > readf32(iwBuf, o) then
+                    writef32(iwBuf, o, iwv)
+                    writeu32(attrBuf, o, base + lv // 1 * 256)
                 end
                 iwv += dIwX
                 lv += dLX
@@ -700,16 +707,16 @@ local function tablesFor(t: Target, tanX: number, tanY: number): Tables
         for x = 0, W - 1 do
             local idx = (y - rowOff) * W + x
             local nx = ndcX[x + 1]
-            buffer.writef32(invLen, idx * 4, 1 / math.sqrt(1 + nx * nx + ny * ny))
+            writef32(invLen, idx * 4, 1 / math.sqrt(1 + nx * nx + ny * ny))
             local u = (x + y) * 0.7071 * cellInv
             local v = (x - y) * 0.7071 * cellInv
             local du, dv = u - math.floor(u) - 0.5, v - math.floor(v) - 0.5
             local dot = du * du + dv * dv
-            buffer.writef32(dotBuf, idx * 4, dot)
+            writef32(dotBuf, idx * 4, dot)
             -- Dot inked when coverage (LIT - tone) / (LIT - HALF) * 0.7 + 0.12 > dot / 0.318.
             local toneMax = LIT - (dot / 0.318 - 0.12) * (LIT - HALF) / 0.7
             local lMax = (toneMax - AMB) / (1 - AMB) * 255
-            buffer.writeu8(dotLit, idx, math.clamp(math.ceil(lMax), 0, 255))
+            writeu8(dotLit, idx, math.clamp(math.ceil(lMax), 0, 255))
             local bits = 0
             if (x + y) % period == 0 then
                 bits += 1
@@ -719,7 +726,7 @@ local function tablesFor(t: Target, tanX: number, tanY: number): Tables
             if (x + y) % (period * 2) < 3 or (x - y) % (period * 2) < 3 then
                 bits += 2
             end
-            buffer.writeu8(hatch, idx, bits)
+            writeu8(hatch, idx, bits)
         end
     end
     local tab = {
@@ -899,7 +906,7 @@ for l = 0, 255 do
     else
         code = 4
     end
-    buffer.writeu8(CEL_LUT, l, code * 4)
+    writeu8(CEL_LUT, l, code * 4)
 end
 
 -- Pattern key for the cel style (one row: CEL_LUT).
@@ -934,7 +941,7 @@ local function shadeLutFor(pf: number): (buffer, number)
             grain = row % 2 == 1
         end
         for l = 0, 255 do
-            buffer.writeu8(lut, row * 256 + l, codeOf(l, dotLit, bits, rank, grain, pf) * 4)
+            writeu8(lut, row * 256 + l, codeOf(l, dotLit, bits, rank, grain, pf) * 4)
         end
     end
     LUTS[pf] = { rows = rows, lut = lut }
@@ -966,7 +973,7 @@ local function patternFor(t: Target, tab: Tables, pf: number): Pattern
     end
     for idx = 0, n - 1 do
         local x, y = idx % W, idx // W + t.rowOff
-        local dotLit, bits = buffer.readu8(tab.dotLit, idx), buffer.readu8(tab.hatch, idx)
+        local dotLit, bits = readu8(tab.dotLit, idx), readu8(tab.hatch, idx)
         local row
         if pf == 0 then
             row = dotLit * 4 + bits
@@ -996,10 +1003,10 @@ local function patternFor(t: Target, tab: Tables, pf: number): Pattern
                         m += bit32.lshift(1, b)
                     end
                 end
-                buffer.writeu8(contour, idx, m)
+                writeu8(contour, idx, m)
             end
         end
-        buffer.writeu32(rowBuf, idx * 4, row * 256)
+        writeu32(rowBuf, idx * 4, row * 256)
     end
     local p = { row = rowBuf, rows = rows, lut = lut, contour = contour }
     tab.patterns[pf] = p
@@ -1402,7 +1409,7 @@ local function colourLut(
             local cB = skyHorB * f * (1 - v) + HALO_B * v
             local o = b * inks * perInk * 4
             for k = 1, perInk do
-                buffer.writeu32(
+                writeu32(
                     colours,
                     o,
                     (baseR[k] * keep + cR) // 1
@@ -1415,7 +1422,7 @@ local function colourLut(
             local kf, ki = fade * keep, (1 - fade) * keep
             local iR, iG, iB = 18 * ki + cR, 14 * ki + cG, 26 * ki + cB
             for k = 1, perInk do
-                buffer.writeu32(
+                writeu32(
                     colours,
                     o,
                     (baseR[k] * kf + iR) // 1
@@ -1431,7 +1438,7 @@ local function colourLut(
                     local s = o + (plateSlot + p - 2) * perInk * 4
                     for k = 1, perInk do
                         local j = (k - 1) * 6 + p * 3
-                        buffer.writeu32(
+                        writeu32(
                             colours,
                             s,
                             (baseR[k] * kf + plateRGB[j + 1] * ki + cR) // 1
@@ -1445,7 +1452,7 @@ local function colourLut(
             end
             if plateSlot == 3 then
                 for k = 1, perInk do
-                    buffer.writeu32(
+                    writeu32(
                         colours,
                         o,
                         (baseR[k] * kf + rimR[k] * ki + cR) // 1
@@ -1484,7 +1491,7 @@ local function colourLut(
                     cr += (HALO_R - cr) * v
                     cg += (HALO_G - cg) * v
                     cb += (HALO_B - cb) * v
-                    buffer.writeu32(
+                    writeu32(
                         colours,
                         (((b * inks + ink) * nm + m) * codes + code) * 4,
                         rgb(cr, cg, cb)
@@ -1540,7 +1547,7 @@ local function plateScreenFor(t: Target): buffer
                 local u = x * cs[plate] + y * sn[plate]
                 local v = y * cs[plate] - x * sn[plate]
                 local du, dv = u - math.floor(u) - 0.5, v - math.floor(v) - 0.5
-                buffer.writeu8(
+                writeu8(
                     scr,
                     (by * bw + bx) * 2 + plate - 1,
                     math.min((du * du + dv * dv) / 0.5 * 255 // 1, 255)
@@ -1550,6 +1557,336 @@ local function plateScreenFor(t: Target): buffer
     end
     (t :: any).plateScreen = scr
     return scr
+end
+
+-- Fast ground runs (misregistration on). Most 2x2 blocks are smooth ground inside one tone
+-- tier and one material, so `groundRun` colours runs of them with a few folded tests and hands
+-- every other block back to the general loop in Comic.resolve.
+
+-- Per tone tier and light byte (at l): 0 inside the tier, else 1, or 8 inside the contour tier.
+local CONTOUR_TIER = 4
+local OUTSIDE_TIER: { { number } } = {}
+for tier = 1, 5 do
+    local outside = table.create(256, 0)
+    for l = 0, 255 do
+        local other = PLATE_TIER[l + 1]
+        outside[l] = if other == tier then 0 elseif other == CONTOUR_TIER then 8 else 1
+    end
+    OUTSIDE_TIER[tier] = outside
+end
+
+-- Neighbours of a block all within this share of one 1/w cannot ink it: the largest ratio
+-- between two of them, (1 + k) / (1 - k) < 1.05, stays under the 1.055 a jump needs, and the
+-- largest second difference, 4k, stays under the 0.16 a crease needs.
+local SMOOTH = 0.024
+
+-- Per 2x2 block of the band: which of its pixels carry grain (bits 1, 2, 4, 8) and, per tone
+-- tier, the ink slot its colour plate dot prints (0 for none).
+type GroundBlocks = {
+    y0: number,
+    y1: number,
+    plate: number,
+    grain: buffer,
+    dots: { buffer },
+}
+
+local function groundBlocksFor(
+    t: Target,
+    pat: Pattern,
+    pf: number,
+    screen: buffer,
+    plate: number
+): GroundBlocks
+    local y0, y1 = t.bandY0, t.bandY1
+    local cached = (pat :: any).blocks :: GroundBlocks?
+    if cached and cached.y0 == y0 and cached.y1 == y1 and cached.plate == plate then
+        return cached
+    end
+    local W = t.width
+    local bw, bh = W // 2, (y1 - y0 + 1) // 2
+    local n = math.max(bw * bh, 1)
+    local grain = buffer.create(n)
+    if pf > 0 and bit32.btest(pf, Comic.SHADE_GRAIN) then
+        -- With pattern flags, odd shade rows are the grained ones.
+        local rows, stride = pat.row, W * 4
+        for by = 0, bh - 1 do
+            local o = (y0 + by * 2 - t.rowOff) * stride
+            for bx = 0, bw - 1 do
+                local g = bit32.band(readu8(rows, o + 1), 1)
+                    + bit32.band(readu8(rows, o + 5), 1) * 2
+                    + bit32.band(readu8(rows, o + stride + 1), 1) * 4
+                    + bit32.band(readu8(rows, o + stride + 5), 1) * 8
+                if g ~= 0 then
+                    writeu8(grain, by * bw + bx, g)
+                end
+                o += 8
+            end
+        end
+    end
+    local dots = table.create(5)
+    local screenRow = (W // 2 + 1) * 2
+    local made: { [number]: buffer } = {}
+    for tier = 1, 5 do
+        local on, cover = PLATE_ON[tier], if tier == PLATE_CLEAN then 0 else PLATE_DOT[tier]
+        local key = on * 256 + cover
+        local d = made[key]
+        if not d then
+            d = buffer.create(n)
+            made[key] = d
+            if cover > 0 then
+                for by = 0, bh - 1 do
+                    local s = by * screenRow + on
+                    for bx = 0, bw - 1 do
+                        if readu8(screen, s + bx * 2) < cover then
+                            writeu8(d, by * bw + bx, plate + on)
+                        end
+                    end
+                end
+            end
+        end
+        dots[tier] = d
+    end
+    local built = { y0 = y0, y1 = y1, plate = plate, grain = grain, dots = dots }
+    (pat :: any).blocks = built
+    return built
+end
+
+local F32_PROBE = buffer.create(4)
+
+-- What groundRun reads and writes during one resolve.
+type GroundRun = {
+    iw: buffer,
+    attr: buffer,
+    out: buffer,
+    pattern: buffer,
+    shade: buffer,
+    contour: buffer,
+    colours: buffer,
+    mask: buffer,
+    blocks: GroundBlocks,
+    rowBytes: number,
+    codes4: number,
+    inkStep: number,
+    bucketStep: number,
+    plateAt: number,
+    bucketInv: number,
+    contourBias: number,
+}
+
+-- Colours the 2x2 blocks from x on (x even, stopping before `stop`) of the row pair at byte
+-- offset `so`, for as long as each is uninked ground in one distance bucket. Returns the x of
+-- the first block left to the general loop. `k` is the block index of x in GroundBlocks.
+local function groundRun(
+    G: GroundRun,
+    x: number,
+    stop: number,
+    so: number,
+    k: number,
+    upBytes: number,
+    misOff: number,
+    shadowed: boolean
+): number
+    local iwBuf, attrBuf, out = G.iw, G.attr, G.out
+    local from = so + x * 4
+    local first = readf32(iwBuf, from)
+    if not (first > 0) then
+        return x
+    end
+    -- The distance bucket of the run, with the 1/w range that surely stays in it.
+    local bucketInv = G.bucketInv
+    local bucket = bucketInv / first // 1
+    local bucketLo, bucketHi
+    if bucket >= FOG_BUCKETS - 1 then
+        bucket = FOG_BUCKETS - 1
+        bucketLo, bucketHi = 1e-30, bucketInv / bucket * (1 - 1e-9)
+    else
+        bucketLo = bucketInv / (bucket + 1) * (1 + 1e-9)
+        bucketHi = if bucket > 0 then bucketInv / bucket * (1 - 1e-9) else math.huge
+    end
+    if first < bucketLo or first > bucketHi then
+        return x
+    end
+    local bucketAt = bucket * G.bucketStep
+    local patternBuf, shadeLut, contourBuf = G.pattern, G.shade, G.contour
+    local colours, mask = G.colours, G.mask
+    local grain, dotsOf = G.blocks.grain, G.blocks.dots
+    local rowBytes, codes4, inkStep, plateAt = G.rowBytes, G.codes4, G.inkStep, G.plateAt
+    local contourBias = G.contourBias
+    local misAt = rowBytes + misOff
+    local maskShift = 2 - so // 4
+    local CONTOUR = CODE_CONTOUR * 4
+
+    -- Smooth window: centre and squared radius (-1: none yet).
+    local centre, reach2 = 0, -1
+    local ql = if x > 0 then readf32(iwBuf, from - 4) else first
+    -- Tone tier and material in use.
+    local tier, mat, base = 0, -1000, 0
+    local outside, dots = OUTSIDE_TIER[PLATE_CLEAN], dotsOf[PLATE_CLEAN]
+    local flatBias, tierBias = 1, 0
+    local colour, speck = 0, 0
+
+    for po = from, so + stop * 4 - 8, 8 do
+        local pd = po + rowBytes
+        local p, qr = readf32(iwBuf, po), readf32(iwBuf, po + 4)
+        local qu = readf32(iwBuf, po - upBytes)
+        local qd, qx = readf32(iwBuf, pd), readf32(iwBuf, pd + 4)
+        -- One test for all five: a sum of squared distances within reach2 keeps each inside.
+        if
+            not (
+                (p - centre) ^ 2 + (qr - centre) ^ 2 + (qu - centre) ^ 2 + (qd - centre) ^ 2 + (qx - centre) ^ 2
+                <= reach2
+            )
+        then
+            local r = math.min(p * SMOOTH, (p - bucketLo) * 0.999, (bucketHi - p) * 0.999)
+            centre, reach2 = p, r * r
+            if
+                not (
+                    r > 0
+                    and (ql - p) ^ 2 + (qr - p) ^ 2 + (qu - p) ^ 2 + (qd - p) ^ 2 + (qx - p) ^ 2 <= reach2
+                )
+            then
+                -- Rougher ground: the exact tests of the general loop.
+                reach2 = -1
+                if not (p > 0) then
+                    return (po - so) // 4
+                end
+                local qmin, qmax = math.min(ql, qr, qu, qd), math.max(ql, qr, qu, qd)
+                if p > qmin * (1.055 + 0.3 * p) or qmax > p * (1.055 + 0.3 * qmax) then
+                    return (po - so) // 4
+                end
+                if
+                    p > 1 / 90
+                    and qmin > 0
+                    and readu32(attrBuf, po) < 1048576
+                    and math.max(math.abs(ql + qr - 2 * p), math.abs(qu + qd - 2 * p))
+                        > p * (0.16 + 0.4 * p)
+                then
+                    return (po - so) // 4
+                end
+                if
+                    not (
+                        p >= bucketLo
+                        and p <= bucketHi
+                        and qr >= bucketLo
+                        and qr <= bucketHi
+                        and qd >= bucketLo
+                        and qd <= bucketHi
+                        and qx >= bucketLo
+                        and qx <= bucketHi
+                    )
+                then
+                    return (po - so) // 4
+                end
+            end
+        end
+        local aa = readu32(attrBuf, po)
+        if aa >= 1048576 then
+            -- A prop: its outline goes to the general loop.
+            local id = aa // 524288
+            if
+                bit32.bor(
+                        readu32(attrBuf, po + 4) // 524288 - id,
+                        readu32(attrBuf, pd) // 524288 - id,
+                        readu32(attrBuf, po - upBytes) // 524288 - id
+                    )
+                    ~= 0
+                or (po > so and readu32(attrBuf, po - 4) // 524288 ~= id)
+            then
+                return (po - so) // 4
+            end
+        end
+        local la = bit32.extract(aa, 8, 8)
+        local nc = readu32(attrBuf, pd + 8)
+        local ln = bit32.extract(nc, 8, 8)
+        if shadowed and readu8(mask, po // 4 + maskShift) ~= 0 then
+            ln = 0
+        end
+        local m = bit32.band(nc, 255)
+        if (m - mat) ^ 2 + outside[la] ~= 0 then
+            tier, mat = PLATE_TIER[la + 1], m
+            outside, dots = OUTSIDE_TIER[tier], dotsOf[tier]
+            base = bucketAt + m * codes4
+            tierBias = if tier == CONTOUR_TIER then 8 else 0
+            if tier <= PLATE_CLEAN then
+                -- Highlight and flat lit: one colour, and one for grain specks.
+                flatBias = 0
+                colour = readu32(colours, base + (tier - 1) * 4)
+                speck = if codes4 == 64 then readu32(colours, base + (tier + 8) * 4) else colour
+            else
+                flatBias = 1
+            end
+        end
+        local pm = po + misAt
+        local mixed = bit32.bor(
+            readu8(attrBuf, pd + 12) - m,
+            readu8(attrBuf, pm) - m,
+            readu8(attrBuf, pm + 4) - m
+        )
+        local slotAt = readu8(dots, k) * inkStep
+        if outside[ln] ~= 0 then
+            -- Darker tier on the plate (higher tier, lower light): plate 1, else plate 2.
+            slotAt = if ln < la then plateAt else plateAt + inkStep
+        end
+        local lb = readu8(attrBuf, po + 5)
+        local lc, ld = readu8(attrBuf, pd + 1), readu8(attrBuf, pd + 5)
+        local spread = outside[lb] + outside[lc] + outside[ld]
+        if flatBias + slotAt + mixed + spread == 0 then
+            local g = readu8(grain, k)
+            if g == 0 then
+                writeu32(out, po, colour)
+                writeu32(out, po + 4, colour)
+                writeu32(out, pd, colour)
+                writeu32(out, pd + 4, colour)
+            else
+                writeu32(out, po, if bit32.btest(g, 1) then speck else colour)
+                writeu32(out, po + 4, if bit32.btest(g, 2) then speck else colour)
+                writeu32(out, pd, if bit32.btest(g, 4) then speck else colour)
+                writeu32(out, pd + 4, if g >= 8 then speck else colour)
+            end
+        else
+            local at = base + slotAt
+            local bt, ct, dt = at, at, at
+            if mixed ~= 0 then
+                bt = at + (readu8(attrBuf, pd + 12) - m) * codes4
+                ct = at + (readu8(attrBuf, pm) - m) * codes4
+                dt = at + (readu8(attrBuf, pm + 4) - m) * codes4
+            end
+            local sa = readu8(shadeLut, readu32(patternBuf, po) + la)
+            local sb = readu8(shadeLut, readu32(patternBuf, po + 4) + lb)
+            local sc = readu8(shadeLut, readu32(patternBuf, pd) + lc)
+            local sd = readu8(shadeLut, readu32(patternBuf, pd + 4) + ld)
+            if spread + tierBias + contourBias >= 8 then
+                if sa >= CONTOUR then
+                    sa += bit32.extract(readu8(contourBuf, po // 4), bit32.extract(aa, 16, 3)) * 4
+                end
+                if sb >= CONTOUR then
+                    sb += bit32.extract(
+                        readu8(contourBuf, po // 4 + 1),
+                        bit32.band(readu8(attrBuf, po + 6), 7)
+                    ) * 4
+                end
+                if sc >= CONTOUR then
+                    sc += bit32.extract(
+                        readu8(contourBuf, pd // 4),
+                        bit32.band(readu8(attrBuf, pd + 2), 7)
+                    ) * 4
+                end
+                if sd >= CONTOUR then
+                    sd += bit32.extract(
+                        readu8(contourBuf, pd // 4 + 1),
+                        bit32.band(readu8(attrBuf, pd + 6), 7)
+                    ) * 4
+                end
+            end
+            writeu32(out, po, readu32(colours, at + sa))
+            writeu32(out, po + 4, readu32(colours, bt + sb))
+            writeu32(out, pd, readu32(colours, ct + sc))
+            writeu32(out, pd + 4, readu32(colours, dt + sd))
+        end
+        ql = qr
+        k += 1
+    end
+    return stop
 end
 
 -- Resolve the G-buffer into the final RGBA frame (alpha 255).
@@ -1596,8 +1933,8 @@ function Comic.resolve(t: Target, P: ResolveParams)
         local b0 = math.max(math.floor(bucketInv / t.iwMax) - 1, 0)
         local b1 = math.min(math.floor(bucketInv / math.max(t.iwMin, 1e-9)) + 1, lastBucket)
         for b = b0, b1 do
-            if buffer.readu8(built, b) == 0 then
-                buffer.writeu8(built, b, 1)
+            if readu8(built, b) == 0 then
+                writeu8(built, b, 1)
                 fill(b)
             end
         end
@@ -1856,30 +2193,66 @@ function Comic.resolve(t: Target, P: ResolveParams)
     -- geometry in [s0, s1] of the row at byte offset rowO that caster ci blocks from the sun
     -- (and 2 on its right neighbour, which inherits it); true when it marked any.
     local lastMaskX = W - 1
+    local markLo, markHi = 0, -1
+    -- The smallest stored (f32) 1/w above shadowIw, so one comparison covers both limits.
+    local shadowFrom = math.huge
+    if nCasters > 0 and shadowIw < 1e38 then
+        writef32(F32_PROBE, 0, shadowIw)
+        if readf32(F32_PROBE, 0) <= shadowIw then
+            writeu32(F32_PROBE, 0, readu32(F32_PROBE, 0) + 1)
+        end
+        shadowFrom = readf32(F32_PROBE, 0)
+    end
+    -- Per caster: the sun direction in its own frame, which every sample shares.
+    local sunIn = table.create(nCasters * 4, 0)
+    for ci = 1, nCasters do
+        local c = casters[ci]
+        local sx = (lx * c.ux + ly * c.uy + lz * c.uz) / c.hx
+        local sy = (lx * c.vx + ly * c.vy + lz * c.vz) / c.hy
+        local sz = (lx * c.wx + ly * c.wy + lz * c.wz) / c.hz
+        sunIn[ci * 4 - 3], sunIn[ci * 4 - 2], sunIn[ci * 4 - 1] = sx, sy, sz
+        sunIn[ci * 4] = sx * sx + sy * sy + sz * sz
+    end
     local function shadeRow(ci: number, ndcY: number, rowO: number, s0: number, s1: number): boolean
         local c = casters[ci]
         local cid = c.id
         local lo, hi = math.max(iwLo[ci], rowIwLo[ci]), math.min(iwHi[ci], rowIwHi[ci])
+        if lo < shadowFrom then
+            lo = shadowFrom
+        end
+        if lo > hi then
+            return false
+        end
         local aX, aY, aZ = axA[ci], ayA[ci], azA[ci]
         local cX, cY, cZ = axC[ci], ayC[ci], azC[ci]
         local vX, vY, vZ = fLx + ndcY * uLx, fLy + ndcY * uLy, fLz + ndcY * uLz
         local a2, br2, reach2 = axis2[ci], bound2[ci], c.reach * c.reach
         local cpx, cpy, cpz = c.px, c.py, c.pz
         local mask = shadowMask
-        local any = false
+        local cux, cuy, cuz, cvx, cvy, cvz, cwx, cwy, cwz =
+            c.ux, c.uy, c.uz, c.vx, c.vy, c.vz, c.wx, c.wy, c.wz
+        local hx, hy, hz = c.hx, c.hy, c.hz
+        local sx, sy, sz, sa =
+            sunIn[ci * 4 - 3], sunIn[ci * 4 - 2], sunIn[ci * 4 - 1], sunIn[ci * 4]
+        local box = c.kind == "box"
+        local first, last = -1, -1
         for x = s0 - s0 % 2, s1, 2 do
             local o = rowO + x * 4
-            local iwv = buffer.readf32(iwBuf, o)
-            if iwv > shadowIw and iwv >= lo and iwv <= hi and buffer.readu8(mask, x) == 0 then
-                local attr = buffer.readu32(attrBuf, o)
-                if bit32.extract(attr, 8, 8) > 5 and bit32.rshift(attr, 19) ~= cid then
-                    local d = 1 / iwv
-                    local ndcX = ndcXs[x + 1]
-                    -- Distance to the caster's sun axis: ((eye - c) + d ray) x L.
-                    local ax = aX + d * (vX + ndcX * cX)
-                    local ay = aY + d * (vY + ndcX * cY)
-                    local az = aZ + d * (vZ + ndcX * cZ)
-                    if ax * ax + ay * ay + az * az < a2 then
+            local iwv = readf32(iwBuf, o)
+            if iwv >= lo and iwv <= hi then
+                local d = 1 / iwv
+                local ndcX = ndcXs[x + 1]
+                -- Distance to the caster's sun axis: ((eye - c) + d ray) x L.
+                local ax = aX + d * (vX + ndcX * cX)
+                local ay = aY + d * (vY + ndcX * cY)
+                local az = aZ + d * (vZ + ndcX * cZ)
+                if ax * ax + ay * ay + az * az < a2 then
+                    local attr = readu32(attrBuf, o)
+                    if
+                        bit32.extract(attr, 8, 8) > 5
+                        and bit32.rshift(attr, 19) ~= cid
+                        and readu8(mask, x) == 0
+                    then
                         local wx = ex + (fx + ndcX * rx + ndcY * ux) * d
                         local wy = ey + (fy + ndcX * ry + ndcY * uy) * d
                         local wz = ez + (fz + ndcX * rz + ndcY * uz) * d
@@ -1890,19 +2263,36 @@ function Comic.resolve(t: Target, P: ResolveParams)
                             q2 < reach2
                             and (along > 0 or along * along < br2)
                             and q2 - along * along < br2
-                            and blocks(c, wx, wy, wz, lx, ly, lz)
                         then
-                            buffer.writeu8(mask, x, 1)
-                            if x < lastMaskX then
-                                buffer.writeu8(mask, x + 1, 2)
+                            -- `blocks`, with the sun's side worked out once per caster.
+                            local hit
+                            if box then
+                                hit = blocks(c, wx, wy, wz, lx, ly, lz)
+                            else
+                                local ox = (qx * cux + qy * cuy + qz * cuz) / hx
+                                local oy = (qx * cvx + qy * cvy + qz * cvz) / hy
+                                local oz = (qx * cwx + qy * cwy + qz * cwz) / hz
+                                local b = ox * sx + oy * sy + oz * sz
+                                local cc = ox * ox + oy * oy + oz * oz - 1
+                                hit = not (cc <= 0 or b >= 0) and b * b - sa * cc > 0
                             end
-                            any = true
+                            if hit then
+                                writeu8(mask, x, 1)
+                                if x < lastMaskX then
+                                    writeu8(mask, x + 1, 2)
+                                end
+                                if first < 0 then
+                                    first = x
+                                end
+                                last = x
+                            end
                         end
                     end
                 end
             end
         end
-        return any
+        markLo, markHi = first, last
+        return first >= 0
     end
     local rowBytes = W * 4
     local creaseMin = 1 / 90
@@ -1939,10 +2329,14 @@ function Comic.resolve(t: Target, P: ResolveParams)
     local bucketLo, bucketHi, bucketAt = math.huge, 1e-30, 0
     local inkStep = nm * codes4
     local CONTOUR = CODE_CONTOUR * 4
-    local runs = {}
+    local runs = (t :: any).runs
+    if not runs then
+        runs = {}
+        (t :: any).runs = runs
+    end
     -- Contour tier: on where the pixel lies on its triangle's bucket lines.
     local function contourOf(o: number, attr: number): number
-        return bit32.extract(buffer.readu8(contourBuf, o // 4), bit32.extract(attr, 16, 3)) * 4
+        return bit32.extract(readu8(contourBuf, o // 4), bit32.extract(attr, 16, 3)) * 4
     end
     -- One ground pixel, with the distance bucket looked up. `misAttr` holds its colour plate.
     local function paint(o: number, iwv: number, slot: number, misAttr: number)
@@ -1961,15 +2355,15 @@ function Comic.resolve(t: Target, P: ResolveParams)
             end
             bucketAt = bucket * inks * inkStep
         end
-        local attr = buffer.readu32(attrBuf, o)
-        local shade = buffer.readu8(shadeLut, buffer.readu32(patternBuf, o) + attr // 256 % 256)
+        local attr = readu32(attrBuf, o)
+        local shade = readu8(shadeLut, readu32(patternBuf, o) + bitExtract(attr, 8, 8))
         if shade >= CONTOUR then
             shade += contourOf(o, attr)
         end
-        buffer.writeu32(
+        writeu32(
             out,
             o,
-            buffer.readu32(colours, bucketAt + slot * inkStep + misAttr % 256 * codes4 + shade)
+            readu32(colours, bucketAt + slot * inkStep + bitBand(misAttr, 255) * codes4 + shade)
         )
     end
     -- Stars: one in 211 cells of the view direction. A cell is several pixels wide, so its hash is
@@ -1993,7 +2387,7 @@ function Comic.resolve(t: Target, P: ResolveParams)
         local lastX, lastY, lastZ, on = math.huge, 0, 0, false
         for x = x0, x1 do
             local o = rowO + x * 4
-            local ndcX, invLen = ndcXs[x + 1], buffer.readf32(invLenBuf, o)
+            local ndcX, invLen = ndcXs[x + 1], readf32(invLenBuf, o)
             local cx = (fx + ndcX * rx + upX) * invLen * 90 // 1
             local cy = (fy + ndcX * ry + upY) * invLen * 90 // 1
             local cz = (fz + ndcX * rz + upZ) * invLen * 90 // 1
@@ -2002,7 +2396,7 @@ function Comic.resolve(t: Target, P: ResolveParams)
                 on = isStar(cx, cy, cz)
             end
             if on then
-                buffer.writeu32(out, o, starOver(buffer.readu32(out, o)))
+                writeu32(out, o, starOver(readu32(out, o)))
             end
         end
     end
@@ -2010,7 +2404,7 @@ function Comic.resolve(t: Target, P: ResolveParams)
     local function skyRow(rowO: number, x0: number, x1: number, ndcY: number, upRow: number)
         for x = x0, x1, 2 do
             local o = rowO + x * 4
-            local upness = (upRow + ndcXs[x + 1] * rU) * buffer.readf32(invLenBuf, o)
+            local upness = (upRow + ndcXs[x + 1] * rU) * readf32(invLenBuf, o)
             local si = if upness > 0 then upness * skyMax // 1 else 0
             if si > skyMax then
                 si = skyMax
@@ -2023,19 +2417,19 @@ function Comic.resolve(t: Target, P: ResolveParams)
                     * atmo
                     * 0.318
                 local dotColour = skyLut[SKY_STEPS + si + 1]
-                buffer.writeu32(
+                writeu32(
                     out,
                     o,
-                    if buffer.readf32(dotBuf, o) < density then dotColour else colour
+                    if readf32(dotBuf, o) < density then dotColour else colour
                 )
-                buffer.writeu32(
+                writeu32(
                     out,
                     o + 4,
-                    if buffer.readf32(dotBuf, o + 4) < density then dotColour else colour
+                    if readf32(dotBuf, o + 4) < density then dotColour else colour
                 )
             else
-                buffer.writeu32(out, o, colour)
-                buffer.writeu32(out, o + 4, colour)
+                writeu32(out, o, colour)
+                writeu32(out, o + 4, colour)
             end
         end
         if stars then
@@ -2048,17 +2442,17 @@ function Comic.resolve(t: Target, P: ResolveParams)
         local at, lvl = -2, 0
         for x = x0, x1 do
             local o = rowO + x * 4
-            if buffer.readu32(attrBuf, o) // 524288 ~= 1 then
+            if bitRshift(readu32(attrBuf, o), 19) ~= 1 then
                 continue
             end
             if bit32.band(x, 1) == 0 or at ~= x - 1 then
                 at = x
-                local ed = (eRow + ndcXs[x + 1] * eR) * buffer.readf32(invLenBuf, o)
+                local ed = (eRow + ndcXs[x + 1] * eR) * readf32(invLenBuf, o)
                 local q = (eE - ed * ed - limbB2) * limbInv
                 lvl = if q > 0 then math.floor(haloK * 0.42 * q * q * HALO_LEVELS) else 0
             end
             if lvl > 0 then
-                local colour = buffer.readu32(out, o)
+                local colour = readu32(out, o)
                 local hk = colour * 32 + lvl
                 if hk ~= memoKey then
                     local c = haloCache[hk]
@@ -2068,31 +2462,36 @@ function Comic.resolve(t: Target, P: ResolveParams)
                     end
                     memoKey, memoColour = hk, c
                 end
-                buffer.writeu32(out, o, memoColour)
+                writeu32(out, o, memoColour)
             end
         end
     end
-    -- Shadows on row y: marked pixels lose their light before the row is coloured.
-    local function darkenRow(o: number, oddRow: boolean)
-        for x = maskFrom, maskTo do
-            local m = buffer.readu8(shadowMask, x)
-            if m == 0 then
-                continue
+    -- Shadows on the row pair at `o`: marked pixels lose their light before it is coloured.
+    local function inherit(po: number, siw: number, sid: number)
+        if readu8(attrBuf, po + 1) > 5 then
+            -- Inherited from the sampled pixel: only onto the same surface.
+            local iwv = readf32(iwBuf, po)
+            if
+                siw > iwv * 0.8
+                and siw < iwv * 1.25
+                and bit32.rshift(readu32(attrBuf, po), 19) == sid
+            then
+                writeu8(attrBuf, po + 1, 0)
             end
-            local po = o + x * 4
-            if m == 1 and not oddRow then
-                buffer.writeu8(attrBuf, po + 1, 0)
-            elseif buffer.readu8(attrBuf, po + 1) > 5 then
-                -- Inherited from the sampled pixel: only onto the same surface.
-                local so = po - bit32.band(x, 1) * 4 - (if oddRow then rowBytes else 0)
-                local siw, iwv = buffer.readf32(iwBuf, so), buffer.readf32(iwBuf, po)
-                if
-                    buffer.readu32(attrBuf, so) // 524288
-                        == buffer.readu32(attrBuf, po) // 524288
-                    and siw > iwv * 0.8
-                    and siw < iwv * 1.25
-                then
-                    buffer.writeu8(attrBuf, po + 1, 0)
+        end
+    end
+    local function darkenPair(o: number)
+        local mask = shadowMask :: buffer
+        for x = maskFrom, maskTo, 2 do
+            if readu8(mask, x) ~= 0 then
+                local so = o + x * 4
+                writeu8(attrBuf, so + 1, 0)
+                local siw = readf32(iwBuf, so)
+                local sid = bit32.rshift(readu32(attrBuf, so), 19)
+                inherit(so + rowBytes, siw, sid)
+                if x < lastMaskX then
+                    inherit(so + 4, siw, sid)
+                    inherit(so + rowBytes + 4, siw, sid)
                 end
             end
         end
@@ -2103,6 +2502,21 @@ function Comic.resolve(t: Target, P: ResolveParams)
     -- Every picture size is even, and so are the bands' edges.
     local lastX = W - 1
     local stored = buffer.len(iwBuf)
+    -- Runs of plain ground take the short way (groundRun) when the colour plates are on.
+    local ground: GroundRun? = nil
+    local groundRow = W // 2
+    if misOn and W >= 8 then
+        local pf = if cel then PATTERN_CEL else bit32.band(fl, PATTERN_FLAGS)
+        local G = (t :: any).ground or {};
+        (t :: any).ground = G
+        G.iw, G.attr, G.out, G.mask = iwBuf, attrBuf, out, shadowMask
+        G.pattern, G.shade, G.contour, G.colours = patternBuf, shadeLut, contourBuf, colours
+        G.blocks = groundBlocksFor(t, pat, pf, plateScreen, plateA)
+        G.rowBytes, G.codes4, G.inkStep = rowBytes, codes4, inkStep
+        G.bucketStep, G.plateAt, G.bucketInv = inks * inkStep, plateA * inkStep, bucketInv
+        G.contourBias = if pf > 0 and bit32.btest(pf, Comic.SHADE_CONTOUR) then 0 else -100
+        ground = G
+    end
     for iy = t.bandY0, t.bandY1 - 1, 2 do
         local so = (iy - t.rowOff) * rowBytes
         local anyShadow = false
@@ -2118,13 +2532,12 @@ function Comic.resolve(t: Target, P: ResolveParams)
                 local s1 = math.min(math.floor(spans[ci * 2]), lastX)
                 if s0 <= s1 and shadeRow(ci, sNdcY, so, s0, s1) then
                     anyShadow = true
-                    maskFrom = math.min(maskFrom, s0 - s0 % 2)
-                    maskTo = math.max(maskTo, math.min(s1 + 1, lastX))
+                    maskFrom = math.min(maskFrom, markLo)
+                    maskTo = math.max(maskTo, math.min(markHi + 1, lastX))
                 end
             end
             if anyShadow then
-                darkenRow(so, false)
-                darkenRow(so + rowBytes, true)
+                darkenPair(so)
             end
         end
         -- Runs of blocks with sky in them: first pixel, last pixel, 1 when all of it is sky.
@@ -2146,22 +2559,47 @@ function Comic.resolve(t: Target, P: ResolveParams)
             local below = if so + 2 * rowBytes < stored then rowBytes else 0
             local misOff = below + 8
             local misAt = so + rowBytes * 2 + below
-            local wrapLight = buffer.readu8(attrBuf, so + rowBytes * 2 + 1)
+            local wrapLight = readu8(attrBuf, so + rowBytes * 2 + 1)
             local saved0, saved1 =
-                buffer.readu32(attrBuf, misAt), buffer.readu32(attrBuf, misAt + 4)
-            local src = buffer.readu32(attrBuf, misAt - 4)
-            buffer.writeu32(attrBuf, misAt, src)
-            buffer.writeu32(attrBuf, misAt + 4, src)
+                readu32(attrBuf, misAt), readu32(attrBuf, misAt + 4)
+            local src = readu32(attrBuf, misAt - 4)
+            writeu32(attrBuf, misAt, src)
+            writeu32(attrBuf, misAt + 4, src)
             -- Attrs of the next block's lower row (-1: not read yet).
             local nc, nd = -1, -1
             -- The left neighbour of a block is the right neighbour of the block before.
-            local ql = buffer.readf32(iwBuf, so)
-            for x = 0, lastX, 2 do
+            local ql = readf32(iwBuf, so)
+            local x, retry = -2, 0
+            local blockRow = (iy - t.bandY0) // 2 * groundRow
+            while x + 2 <= lastX do
+                x += 2
+                if ground and x >= retry and x < lastX - 1 then
+                    -- The last block of the row stays with the general loop (wrapLight).
+                    local nx = groundRun(
+                        ground,
+                        x,
+                        lastX - 1,
+                        so,
+                        blockRow + x // 2,
+                        upBytes,
+                        misOff,
+                        anyShadow and x <= maskTo
+                    )
+                    if nx > x then
+                        x = nx
+                        ql = readf32(iwBuf, so + x * 4 - 4)
+                        nc = -1
+                        inSky = false
+                        retry = x + 2
+                    else
+                        retry = x + 8
+                    end
+                end
                 local po = so + x * 4
                 local pd = po + rowBytes
-                local p, qr = buffer.readf32(iwBuf, po), buffer.readf32(iwBuf, po + 4)
-                local qd, qx = buffer.readf32(iwBuf, pd), buffer.readf32(iwBuf, pd + 4)
-                local qu = buffer.readf32(iwBuf, po - upBytes)
+                local p, qr = readf32(iwBuf, po), readf32(iwBuf, po + 4)
+                local qd, qx = readf32(iwBuf, pd), readf32(iwBuf, pd + 4)
+                local qu = readf32(iwBuf, po - upBytes)
                 if p <= 0 and qr <= 0 and qd <= 0 and qx <= 0 and ql <= 0 and qu <= 0 then
                     if not (inSky and allSky) then
                         inSky, allSky = true, true
@@ -2174,18 +2612,18 @@ function Comic.resolve(t: Target, P: ResolveParams)
                     continue
                 end
                 if nc < 0 then
-                    nc, nd = buffer.readu32(attrBuf, pd), buffer.readu32(attrBuf, pd + 4)
+                    nc, nd = readu32(attrBuf, pd), readu32(attrBuf, pd + 4)
                 end
                 local ac, ad = nc, nd
                 local nextLight
                 if x + 2 < lastX then
-                    nc, nd = buffer.readu32(attrBuf, pd + 8), buffer.readu32(attrBuf, pd + 12)
-                    nextLight = nc // 256 % 256
+                    nc, nd = readu32(attrBuf, pd + 8), readu32(attrBuf, pd + 12)
+                    nextLight = bitExtract(nc, 8, 8)
                 else
                     nc, nd = ad, ad
                     nextLight = wrapLight
                 end
-                local aa = buffer.readu32(attrBuf, po)
+                local aa = readu32(attrBuf, po)
                 local ink
                 if p <= 0 then
                     -- Sky sample: inked next to any geometry (the jump test below with p = 0).
@@ -2196,12 +2634,12 @@ function Comic.resolve(t: Target, P: ResolveParams)
                     -- the sample as the near or the far side; sky (0) is always far.
                     ink = p > qmin * (1.055 + 0.3 * p) or qmax > p * (1.055 + 0.3 * qmax)
                     if not ink then
-                        local id = aa // 524288
+                        local id = bitRshift(aa, 19)
                         if id > 1 then
-                            ink = (x > 0 and buffer.readu32(attrBuf, po - 4) // 524288 ~= id)
-                                or buffer.readu32(attrBuf, po + 4) // 524288 ~= id
-                                or buffer.readu32(attrBuf, po - upBytes) // 524288 ~= id
-                                or ac // 524288 ~= id
+                            ink = (x > 0 and bitRshift(readu32(attrBuf, po - 4), 19) ~= id)
+                                or bitRshift(readu32(attrBuf, po + 4), 19) ~= id
+                                or bitRshift(readu32(attrBuf, po - upBytes), 19) ~= id
+                                or bitRshift(ac, 19) ~= id
                         elseif p > creaseMin and qmin > 0 then
                             -- 1/w is affine on planes, so its second difference measures creases.
                             ink = math.max(math.abs(ql + qr - 2 * p), math.abs(qu + qd - 2 * p))
@@ -2232,17 +2670,17 @@ function Comic.resolve(t: Target, P: ResolveParams)
                         (seedW :: { number })[nSeeds] = if p > 0
                             then p
                             else math.max(ql, qr, qu, qd)
-                        buffer.writeu16(bandMask :: buffer, maskAt + x, sa + sb * 256)
-                        buffer.writeu16(bandMask :: buffer, maskAt + W + x, sc + sd * 256)
+                        writeu16(bandMask :: buffer, maskAt + x, sa + sb * 256)
+                        writeu16(bandMask :: buffer, maskAt + W + x, sc + sd * 256)
                     end
                 elseif misOn and p > 0 then
                     -- Plates on paint, per block: where the colour plate's light falls in a darker
                     -- tone tier than the key (plate 1) or a lighter one (plate 2) - tone and shadow
                     -- edges - or else where a colour plate's dot screen inks the block.
-                    if anyShadow and buffer.readu8(shadowMask, math.min(x + 2, lastX)) ~= 0 then
+                    if anyShadow and readu8(shadowMask, math.min(x + 2, lastX)) ~= 0 then
                         nextLight = 0
                     end
-                    local t1, t2 = PLATE_TIER[aa // 256 % 256 + 1], PLATE_TIER[nextLight + 1]
+                    local t1, t2 = PLATE_TIER[bitExtract(aa, 8, 8) + 1], PLATE_TIER[nextLight + 1]
                     if t2 > t1 then
                         slot = plateA
                     elseif t2 < t1 then
@@ -2250,7 +2688,7 @@ function Comic.resolve(t: Target, P: ResolveParams)
                     elseif t2 ~= PLATE_CLEAN then
                         -- The tone's one inking plate and its dot size.
                         local on = PLATE_ON[t2]
-                        if buffer.readu8(plateScreen, scrRow + x + on) < PLATE_DOT[t2] then
+                        if readu8(plateScreen, scrRow + x + on) < PLATE_DOT[t2] then
                             slot = plateA + on
                         end
                     end
@@ -2269,43 +2707,43 @@ function Comic.resolve(t: Target, P: ResolveParams)
                     -- Four ground pixels in one distance bucket and one ink slot.
                     inSky = false
                     local at = bucketAt + slot * inkStep
-                    local ab = buffer.readu32(attrBuf, po + 4)
+                    local ab = readu32(attrBuf, po + 4)
                     local ma, mb, mc, md
                     if misOn then
-                        ma, mb = nc % 256, nd % 256
-                        mc = buffer.readu8(attrBuf, pd + misOff)
-                        md = buffer.readu8(attrBuf, pd + misOff + 4)
+                        ma, mb = bitBand(nc, 255), bitBand(nd, 255)
+                        mc = readu8(attrBuf, pd + misOff)
+                        md = readu8(attrBuf, pd + misOff + 4)
                     else
-                        ma, mb, mc, md = aa % 256, ab % 256, ac % 256, ad % 256
+                        ma, mb, mc, md = bitBand(aa, 255), bitBand(ab, 255), bitBand(ac, 255), bitBand(ad, 255)
                     end
                     local shade =
-                        buffer.readu8(shadeLut, buffer.readu32(patternBuf, po) + aa // 256 % 256)
+                        readu8(shadeLut, readu32(patternBuf, po) + bitExtract(aa, 8, 8))
                     if shade >= CONTOUR then
                         shade += contourOf(po, aa)
                     end
-                    buffer.writeu32(out, po, buffer.readu32(colours, at + ma * codes4 + shade))
-                    shade = buffer.readu8(
+                    writeu32(out, po, readu32(colours, at + ma * codes4 + shade))
+                    shade = readu8(
                         shadeLut,
-                        buffer.readu32(patternBuf, po + 4) + ab // 256 % 256
+                        readu32(patternBuf, po + 4) + bitExtract(ab, 8, 8)
                     )
                     if shade >= CONTOUR then
                         shade += contourOf(po + 4, ab)
                     end
-                    buffer.writeu32(out, po + 4, buffer.readu32(colours, at + mb * codes4 + shade))
+                    writeu32(out, po + 4, readu32(colours, at + mb * codes4 + shade))
                     shade =
-                        buffer.readu8(shadeLut, buffer.readu32(patternBuf, pd) + ac // 256 % 256)
+                        readu8(shadeLut, readu32(patternBuf, pd) + bitExtract(ac, 8, 8))
                     if shade >= CONTOUR then
                         shade += contourOf(pd, ac)
                     end
-                    buffer.writeu32(out, pd, buffer.readu32(colours, at + mc * codes4 + shade))
-                    shade = buffer.readu8(
+                    writeu32(out, pd, readu32(colours, at + mc * codes4 + shade))
+                    shade = readu8(
                         shadeLut,
-                        buffer.readu32(patternBuf, pd + 4) + ad // 256 % 256
+                        readu32(patternBuf, pd + 4) + bitExtract(ad, 8, 8)
                     )
                     if shade >= CONTOUR then
                         shade += contourOf(pd + 4, ad)
                     end
-                    buffer.writeu32(out, pd + 4, buffer.readu32(colours, at + md * codes4 + shade))
+                    writeu32(out, pd + 4, readu32(colours, at + md * codes4 + shade))
                 else
                     if p <= 0 or qr <= 0 or qd <= 0 or qx <= 0 then
                         if not inSky or allSky then
@@ -2324,14 +2762,14 @@ function Comic.resolve(t: Target, P: ResolveParams)
                         paint(po, p, sa, if misOn then nc else aa)
                     end
                     if qr > 0 then
-                        paint(po + 4, qr, sb, if misOn then nd else buffer.readu32(attrBuf, po + 4))
+                        paint(po + 4, qr, sb, if misOn then nd else readu32(attrBuf, po + 4))
                     end
                     if qd > 0 then
                         paint(
                             pd,
                             qd,
                             sc,
-                            if misOn then buffer.readu32(attrBuf, pd + misOff) else ac
+                            if misOn then readu32(attrBuf, pd + misOff) else ac
                         )
                     end
                     if qx > 0 then
@@ -2339,14 +2777,14 @@ function Comic.resolve(t: Target, P: ResolveParams)
                             pd + 4,
                             qx,
                             sd,
-                            if misOn then buffer.readu32(attrBuf, pd + misOff + 4) else ad
+                            if misOn then readu32(attrBuf, pd + misOff + 4) else ad
                         )
                     end
                 end
                 ql = qr
             end
-            buffer.writeu32(attrBuf, misAt, saved0)
-            buffer.writeu32(attrBuf, misAt + 4, saved1)
+            writeu32(attrBuf, misAt, saved0)
+            writeu32(attrBuf, misAt + 4, saved1)
         end
         for y = iy, iy + 1 do
             local ndcY = ndcYs[y + 1]
@@ -2433,12 +2871,12 @@ function Comic.resolve(t: Target, P: ResolveParams)
                 end
                 for x = x0, x1 do
                     local o = rowO + x * 4
-                    if not whole and buffer.readf32(iwBuf, o) > 0 then
+                    if not whole and readf32(iwBuf, o) > 0 then
                         continue
                     end
                     -- Gradient and haze density are sampled on even pixels (the dots stay per pixel).
                     if bit32.band(x, 1) == 0 or skyPrevX ~= x - 1 then
-                        local upness = (upRow + ndcXs[x + 1] * rU) * buffer.readf32(invLenBuf, o)
+                        local upness = (upRow + ndcXs[x + 1] * rU) * readf32(invLenBuf, o)
                         skySi = if upness > 0 then math.floor(upness * skyMax) else 0
                         skyHaze = if haze and upness < 0.35
                             then (0.35 - (if upness > 0 then upness else 0))
@@ -2451,13 +2889,13 @@ function Comic.resolve(t: Target, P: ResolveParams)
                     end
                     local si = skySi
                     local skyIdx = (if si > skyMax then skyMax else si) + 1
-                    if skyHaze > 0 and buffer.readf32(dotBuf, o) < skyHaze then
+                    if skyHaze > 0 and readf32(dotBuf, o) < skyHaze then
                         skyIdx = SKY_STEPS + si + 1
                     end
                     local colour = skyLut[skyIdx]
                     local plainSky = true
                     if stars then
-                        local ndcX, invLen = ndcXs[x + 1], buffer.readf32(invLenBuf, o)
+                        local ndcX, invLen = ndcXs[x + 1], readf32(invLenBuf, o)
                         local cx = (fx + ndcX * rx + ndcY * ux) * invLen * 90 // 1
                         local cy = (fy + ndcX * ry + ndcY * uy) * invLen * 90 // 1
                         local cz = (fz + ndcX * rz + ndcY * uz) * invLen * 90 // 1
@@ -2470,7 +2908,7 @@ function Comic.resolve(t: Target, P: ResolveParams)
                         end
                     end
                     local sunDot = if sunInRow
-                        then (sunRow + ndcXs[x + 1] * rL) * buffer.readf32(invLenBuf, o)
+                        then (sunRow + ndcXs[x + 1] * rL) * readf32(invLenBuf, o)
                         else -2
                     if sunInRow and sunDot > glowCos then
                         if sunDot > sunCos then
@@ -2479,7 +2917,7 @@ function Comic.resolve(t: Target, P: ResolveParams)
                             plainSky = false
                         else
                             local cov = (sunDot - glowCos) / (sunCos - glowCos)
-                            local dot = if cel then 0.125 else buffer.readf32(dotBuf, o)
+                            local dot = if cel then 0.125 else readf32(dotBuf, o)
                             if dot < cov * cov * 0.25 then
                                 colour = rgb(255, 214, 110)
                                 plainSky = false
@@ -2487,7 +2925,7 @@ function Comic.resolve(t: Target, P: ResolveParams)
                                 misOn
                                 and not cel
                                 and x >= 2
-                                and buffer.readf32(dotBuf, o - 8) < cov * cov * 0.25
+                                and readf32(dotBuf, o - 8) < cov * cov * 0.25
                             then
                                 -- The glow's dot plate printed 2 px right, in its complement.
                                 local cr, cg, cb =
@@ -2513,7 +2951,7 @@ function Comic.resolve(t: Target, P: ResolveParams)
                             haloSkyX = x
                             haloSkyLvl = 0
                             -- Closest approach of the view ray to the core: b^2 = |e|^2 - (e.d)^2.
-                            local invLen = buffer.readf32(invLenBuf, o)
+                            local invLen = readf32(invLenBuf, o)
                             local ed = (eRow + ndcXs[x + 1] * eR) * invLen
                             local b2 = eE - ed * ed
                             if ed < 0 and b2 < RA2 then
@@ -2550,7 +2988,7 @@ function Comic.resolve(t: Target, P: ResolveParams)
                             end
                         end
                     end
-                    buffer.writeu32(out, o, colour)
+                    writeu32(out, o, colour)
                 end
             end
             if gndOn then
@@ -2572,30 +3010,39 @@ function Comic.resolve(t: Target, P: ResolveParams)
             local upBytes = if ry - 1 >= t.rowOff then rowBytes else 0
             local downBytes = if ry + 1 <= storedLast then rowBytes else 0
             local lastX = W - 1
-            local ql = buffer.readf32(iwBuf, so)
+            local ql = readf32(iwBuf, so)
             for x = 0, lastX, 2 do
                 local po = so + x * 4
-                local p = buffer.readf32(iwBuf, po)
-                local qr = if x < lastX then buffer.readf32(iwBuf, po + 4) else p
-                local qu = buffer.readf32(iwBuf, po - upBytes)
-                local qd = buffer.readf32(iwBuf, po + downBytes)
+                local p = readf32(iwBuf, po)
+                local qr = if x < lastX then readf32(iwBuf, po + 4) else p
+                local qu = readf32(iwBuf, po - upBytes)
+                local qd = readf32(iwBuf, po + downBytes)
                 local ink
-                if p <= 0 then
+                local r = p * SMOOTH
+                if
+                    p > 0
+                    and (ql - p) ^ 2 + (qr - p) ^ 2 + (qu - p) ^ 2 + (qd - p) ^ 2 <= r * r
+                    and readu32(attrBuf, po) < 1048576
+                then
+                    -- Smooth terrain (see groundRun): no ink.
+                    ql = qr
+                    continue
+                elseif p <= 0 then
                     ink = ql > 0 or qr > 0 or qu > 0 or qd > 0
                 else
                     local qmin = math.min(math.min(ql, qr), math.min(qu, qd))
                     local qmax = math.max(math.max(ql, qr), math.max(qu, qd))
                     ink = p > qmin * (1.055 + 0.3 * p) or qmax > p * (1.055 + 0.3 * qmax)
                     if not ink then
-                        local id = bit32.rshift(buffer.readu32(attrBuf, po), 19)
+                        local id = bit32.rshift(readu32(attrBuf, po), 19)
                         if id > 1 then
                             ink = (
                                 x > 0
-                                and bit32.rshift(buffer.readu32(attrBuf, po - 4), 19) ~= id
+                                and bit32.rshift(readu32(attrBuf, po - 4), 19) ~= id
                             )
-                                or (x < lastX and bit32.rshift(buffer.readu32(attrBuf, po + 4), 19) ~= id)
-                                or bit32.rshift(buffer.readu32(attrBuf, po - upBytes), 19) ~= id
-                                or bit32.rshift(buffer.readu32(attrBuf, po + downBytes), 19)
+                                or (x < lastX and bit32.rshift(readu32(attrBuf, po + 4), 19) ~= id)
+                                or bit32.rshift(readu32(attrBuf, po - upBytes), 19) ~= id
+                                or bit32.rshift(readu32(attrBuf, po + downBytes), 19)
                                     ~= id
                         elseif p > creaseMin and qmin > 0 then
                             ink = math.max(math.abs(ql + qr - 2 * p), math.abs(qu + qd - 2 * p))
@@ -2651,10 +3098,10 @@ function Comic.resolve(t: Target, P: ResolveParams)
                 local po = (py - rowOff) * rowBytes
                 for px = bx, math.min(bx + 1, lastCol) do
                     local o = po + px * 4
-                    if buffer.readu8(mask, mo + px) == 1 and buffer.readf32(iwBuf, o) > 0 then
+                    if readu8(mask, mo + px) == 1 and readf32(iwBuf, o) > 0 then
                         continue
                     end
-                    local c = buffer.readu32(out, o)
+                    local c = readu32(out, o)
                     local key = c * 64 + plate * 32 + level
                     local tinted = tints[key]
                     if not tinted then
@@ -2662,7 +3109,7 @@ function Comic.resolve(t: Target, P: ResolveParams)
                         tints[key] = tinted
                         added += 1
                     end
-                    buffer.writeu32(out, o, tinted)
+                    writeu32(out, o, tinted)
                 end
             end
         end
