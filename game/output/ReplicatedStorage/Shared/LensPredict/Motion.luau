@@ -488,6 +488,7 @@ local function stepOnFoot(
     end
     local rising = vx * ux + vy * uy + vz * uz > 0.35 or inJump
     local landed: number? = nil
+    local fromX, fromY, fromZ = x, y, z
     if not onFloor then
         local head: number? = HALF_H
         if
@@ -527,6 +528,13 @@ local function stepOnFoot(
                 end
                 if Ground.blocked(t, KNEE, head, ox, oy, oz) then
                     standR = 0
+                    if
+                        density(x, y, z) >= SURFACE
+                        and density(ox + ux * KNEE, oy + uy * KNEE, oz + uz * KNEE) >= SURFACE
+                    then
+                        -- Stood where there was no room for the legs: out from here, in the next tick.
+                        x, y, z = ox, oy, oz
+                    end
                 elseif Ground.blocked(t, KNEE, head, x, y, z) then
                     x, y, z = Ground.stepUp(t, KNEE, head, ox, oy, oz, x, y, z, STEP_UP)
                     standR = length(x, y, z)
@@ -669,6 +677,35 @@ local function stepOnFoot(
                     vy -= dy * into
                     vz -= dz * into
                 end
+            end
+        end
+    end
+
+    -- Held in the air by a lip nobody can stand on: off it sideways, or stand right there.
+    if
+        not onFloor
+        and not rising
+        and not grounded
+        and length(x - fromX, y - fromY, z - fromZ) < Ground.HELD_STEP
+    then
+        ux, uy, uz = unit(x, y, z)
+        if
+            vx * ux + vy * uy + vz * uz <= 0.05
+            and Ground.held(t, KNEE, HALF_H, x, y, z, vx, vy, vz, gravity, h, HOVER)
+        then
+            local sx, sy, sz = transport(bx, by, bz, ux, uy, uz)
+            local ox, oy, oz = Ground.slip(t, KNEE, HALF_H, x, y, z, sx, sy, sz)
+            vx, vy, vz = 0, 0, 0
+            if ox then
+                x, y, z = ox, oy, oz
+            else
+                local r = Ground.perch(t, KNEE, x, y, z, HOVER)
+                x, y, z = ux * r, uy * r, uz * r
+                s.squash = 0.3
+                airT = min(airT, 0)
+                standR = r
+                s.missDeck = 0
+                grounded = true
             end
         end
     end

@@ -1,3 +1,6 @@
+-- Compiled from Luau: ReplicatedStorage/Shared/LuminaFrameDecoder/init.luau
+-- Pass-through Luau -> Luau compiler (source files are copied/normalized, not replaced with stubs)
+
 --!strict
 -- LuminaFrameDecoder — Main's decoder for the Lumina Frame Codec (LFC1).
 --
@@ -7,7 +10,7 @@
 -- WebP lossless) -> RGBA8 for EditableImage:WritePixelsBuffer. Delta frames patch dirty
 -- tiles onto the previous frame; replay frames reuse it.
 --
---   local Lfc = require(ReplicatedStorage.Shared.Codec.LuminaFrameDecoder)
+--   local Lfc = require(ReplicatedStorage.Shared.LuminaFrameDecoder)
 --   local decoder = Lfc.newDecoder()
 --   local pixels, info = decoder:decode(containerBuffer)
 

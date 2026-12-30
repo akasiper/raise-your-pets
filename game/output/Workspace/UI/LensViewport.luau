@@ -1,4 +1,4 @@
--- Compiled from Luau: Workspace/UI/EditableImages/LensViewport.luau
+-- Compiled from Luau: Workspace/UI/LensViewport.luau
 -- Pass-through Luau -> Luau compiler (source files are copied/normalized, not replaced with stubs)
 
 -- Compiled with roblox-ts v3.0.0
@@ -25,7 +25,7 @@ local TS = require(game:GetService("ReplicatedStorage"):WaitForChild("rbxts_incl
 	 *      bands across Parallel Luau Actors (LensHud/LensBands), one thread as fallback.
 	 *
 	 * Streamed payloads are Lumina Frame Codec (LFC1) containers, encoded by Lumina and only
-	 * decoded here (Shared/Codec/LuminaFrameDecoder): ANC-321 chunks are reassembled first,
+	 * decoded here (Shared/LuminaFrameDecoder): ANC-321 chunks are reassembled first,
 	 * Base90 strings are unwrapped, and raw RGBA8 buffers are still accepted.
 	 *
 	 * UDP frames use the stream contract, 384×216: 82,944 px, 331,776 B per frame. The local
@@ -37,7 +37,7 @@ local TS = require(game:GetService("ReplicatedStorage"):WaitForChild("rbxts_incl
 local Environment = TS.import(script, game:GetService("ReplicatedStorage"), "Shared", "Constants", "Environment").default
 local channelLog = TS.import(script, game:GetService("ReplicatedStorage"), "Shared", "Libs", "LogChannels").channelLog
 local assertRealtimeKind = TS.import(script, game:GetService("ReplicatedStorage"), "Shared", "Network", "RealtimeUdpTransport").assertRealtimeKind
-local createLensSurface = TS.import(script, game:GetService("Workspace"), "UI", "EditableImages", "LensSurface").createLensSurface
+local createLensSurface = TS.import(script, game:GetService("Workspace"), "UI", "LensSurface").createLensSurface
 local ContextActionService = game:GetService("ContextActionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -346,7 +346,7 @@ local function startLensViewport()
 	local surface = firstSurface
 	surface:show()
 	local lensRenderer = require(sharedModule("LensRenderer"))
-	local lfc = require(sharedModule("Codec", "LuminaFrameDecoder"))
+	local lfc = require(sharedModule("LuminaFrameDecoder"))
 	local packets = require(sharedModule("Network", "GamePackets"))
 	local statsHudModule = require(sharedModule("LensHud", "StatsHud"))
 	local planetHudModule = require(sharedModule("LensHud", "PlanetHud"))

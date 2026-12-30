@@ -15,9 +15,36 @@ local function newMachine(name)
     MODULES = TREES[name]
     local inbox = {}
     local values = {}
+    local signals = {}
     local storage = {}
     function storage.GetAttribute(_, k)
         return values[k]
+    end
+    -- Client.start marks the world stale from this signal.
+    function storage.GetAttributeChangedSignal(_, k)
+        local list = signals[k]
+        if not list then
+            list = {}
+            signals[k] = list
+        end
+        return {
+            Connect = function(_, fn)
+                table.insert(list, fn)
+                return { Disconnect = function() end }
+            end,
+        }
+    end
+    local function setValue(k, v)
+        if values[k] == v then
+            return
+        end
+        values[k] = v
+        local list = signals[k]
+        if list then
+            for _, fn in list do
+                fn()
+            end
+        end
     end
     function storage.WaitForChild(_, folder)
         if folder ~= "LensStream" then
@@ -67,6 +94,7 @@ local function newMachine(name)
         name = name,
         inbox = inbox,
         values = values,
+        setValue = setValue,
         client = client,
         renderer = renderer,
         session = session,
@@ -146,9 +174,9 @@ local function tour(onView)
             if kind == "M" then
                 m.inbox[words[1]](table.unpack(args, 2, #words))
             elseif kind == "W" then
-                m.values.LENS_WORLD = rest
+                m.setValue("LENS_WORLD", rest)
             elseif kind == "S" then
-                m.values.LensSlot = args[1]
+                m.setValue("LensSlot", args[1])
             elseif kind == "I" then
                 m.session:sendInput({
                     moveX = args[1],

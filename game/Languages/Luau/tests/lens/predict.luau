@@ -186,6 +186,10 @@ for _, set in fixture.drops do
             fell += 1
         end
         check(`{name} {n} lands`, fell == ticks, `after {fell} ticks, want {ticks}`)
+        if set.planet.planet_radius == 100000 and set.planet.seed == 7 and steer == 0 then
+            -- The lips of seed 7 that used to hold players in the air.
+            check(`{name} {n} gets off the lip`, s.grounded, `after {fell} ticks`)
+        end
         for k = 0, 59 do
             step(1, k == 30)
         end

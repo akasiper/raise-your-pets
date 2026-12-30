@@ -31,7 +31,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 # Another checkout can be measured with the same tests (traffic): $LENS_CODE.
 CODE = pathlib.Path(os.environ.get("LENS_CODE", HERE.parent.parent / "code"))
 SHARED = "ReplicatedStorage/Shared"
-FOLDERS = ["LensPredict", "LensStream", "LensRenderer", "LensHud", "Codec/LuminaFrameDecoder", "Partner", "Constants", "Version"]
+# Commits from before the layout cleanup keep the decoder here; --base, --old and $LENS_CODE may load them.
+OLD_DECODER = "Codec/LuminaFrameDecoder"
+FOLDERS = ["LensPredict", "LensStream", "LensRenderer", "LensHud", "LuminaFrameDecoder", OLD_DECODER, "Partner", "Constants", "Version"]
 SERVER = "ServerScriptService/Services/LensStreamRelay.service.server"
 TESTS = ["wire", "predict", "guess"]
 LUMINA_TESTS = ["net", "terrain", "latency", "routes", "traffic"]

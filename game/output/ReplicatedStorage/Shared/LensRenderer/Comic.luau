@@ -77,27 +77,58 @@ export type Target = {
     iwMin: number, -- 1/w range of the triangles drawn this frame (colour LUT buckets in use)
     iwMax: number,
     tileCols: number,
+    tileH: number, -- rows per depth tile this frame
+    tileWait: number, -- frames until the other tile height is tried again
+    tileTrial: boolean, -- this frame tries the other tile height
+    tileSeen: number, -- fragments of the frame before the trial
     tileFloor: { number },
     tileProbe: { number },
 }
 
 local ATTR_PAD = 8
 
--- Depth tiles: per TILE_W x TILE_H pixels, a 1/w that every pixel of the tile has reached
+-- Depth tiles: per TILE_W x tileH pixels, a 1/w that every pixel of the tile has reached
 -- (`tileFloor`) and the byte offset of a pixel that was far away when last asked (`tileProbe`).
 -- 1/w only grows while a frame is drawn, so a floor stays true. The tile is searched again only
 -- once the probe pixel was covered by something nearer than what asks.
-local TILE_W, TILE_H = 16, 8
+local TILE_W = 32
+-- Tall tiles keep the number of tiles per triangle low. Where much of the ground hides behind
+-- nearer ground (a far valley seen edge-on), short tiles reject far more of it.
+local TILE_TALL, TILE_SHORT = 32, 4
+-- Short tiles are tried once a frame tested this many fragments per pixel, and kept when they
+-- save this share of them. Either height gives the same pixels.
+local TRY_OVERDRAW, KEEP_SHARE = 4, 0.88
+local RETRY_FRAMES, RECHECK_FRAMES = 30, 60
+
+local function chooseTiles(t: Target)
+    local seen = t.fragments
+    if t.tileTrial then
+        t.tileTrial = false
+        local short = t.tileH == TILE_SHORT
+        local tall, low = if short then t.tileSeen else seen, if short then seen else t.tileSeen
+        if low < tall * KEEP_SHARE then
+            t.tileH, t.tileWait = TILE_SHORT, RECHECK_FRAMES
+        else
+            t.tileH, t.tileWait = TILE_TALL, RETRY_FRAMES
+        end
+    elseif t.tileWait > 0 then
+        t.tileWait -= 1
+    elseif t.tileH == TILE_SHORT then
+        t.tileH, t.tileTrial, t.tileSeen = TILE_TALL, true, seen
+    elseif seen > TRY_OVERDRAW * t.width * (t.rowMax - t.rowMin + 1) then
+        t.tileH, t.tileTrial, t.tileSeen = TILE_SHORT, true, seen
+    end
+end
 
 local function resetTiles(t: Target)
     local floors, probes = t.tileFloor, t.tileProbe
-    local cols = t.tileCols
-    local rows = (t.rowMax - t.rowOff) // TILE_H
+    local cols, tileH = t.tileCols, t.tileH
+    local rows = (t.rowMax - t.rowOff) // tileH
     for ty = 0, rows do
         for tx = 0, cols - 1 do
             local k = ty * cols + tx + 1
             floors[k] = 0
-            probes[k] = (ty * TILE_H * t.width + tx * TILE_W) * 4
+            probes[k] = (ty * tileH * t.width + tx * TILE_W) * 4
         end
     end
 end
@@ -112,9 +143,10 @@ local function hidden(
     iw: number
 ): boolean
     local floors, probes, cols, iwBuf = t.tileFloor, t.tileProbe, t.tileCols, t.iw
+    local tileH = t.tileH
     local tx0, tx1 = x0 // TILE_W, x1 // TILE_W
     local rowOff = t.rowOff
-    for ty = (y0 - rowOff) // TILE_H, (y1 - rowOff) // TILE_H do
+    for ty = (y0 - rowOff) // tileH, (y1 - rowOff) // tileH do
         for k = ty * cols + tx0 + 1, ty * cols + tx1 + 1 do
             if floors[k] >= iw then
                 continue
@@ -127,7 +159,7 @@ local function hidden(
             local left = (k - 1 - ty * cols) * TILE_W
             local right = math.min(left + TILE_W, W) - 1
             local floor = math.huge
-            for y = ty * TILE_H, math.min(ty * TILE_H + TILE_H - 1, t.rowMax - rowOff) do
+            for y = ty * tileH, math.min(ty * tileH + tileH - 1, t.rowMax - rowOff) do
                 for o = (y * W + left) * 4, (y * W + right) * 4, 4 do
                     local v = readf32(iwBuf, o)
                     if v < floor then
@@ -169,6 +201,10 @@ function Comic.newTarget(width: number, height: number): Target
         iwMin = math.huge,
         iwMax = 0,
         tileCols = (width + TILE_W - 1) // TILE_W,
+        tileH = TILE_TALL,
+        tileWait = 0,
+        tileTrial = false,
+        tileSeen = 0,
         tileFloor = {},
         tileProbe = {},
     }
@@ -200,6 +236,10 @@ function Comic.newBandTarget(width: number, height: number, y0: number, y1: numb
         iwMin = math.huge,
         iwMax = 0,
         tileCols = (width + TILE_W - 1) // TILE_W,
+        tileH = TILE_TALL,
+        tileWait = 0,
+        tileTrial = false,
+        tileSeen = 0,
         tileFloor = {},
         tileProbe = {},
     }
@@ -217,6 +257,7 @@ function Comic.begin(t: Target)
     buffer.fill(t.attr, 0, 0)
     t.geoTop, t.geoBottom = math.huge, -1
     t.iwMin, t.iwMax = math.huge, 0
+    chooseTiles(t)
     t.fragments = 0
     t.triangles = 0
     resetTiles(t)
@@ -346,67 +387,212 @@ local function raster(
     end
     local written = 0
     local rowIdx = (minY - t.rowOff) * width + minX
-    for _ = minY, maxY do
-        -- Span [lo, hi] (offsets from minX) inside all three edges. A pixel centre exactly on an
-        -- edge belongs to one side only (excluded where a > 0), so shared edges draw once.
-        local lo, hi = 0, span
-        if a0 > 0 then
-            local k = -row0 * r0 + 1e-7
-            if k > lo then
-                lo = math.ceil(k)
-            end
-        elseif a0 < 0 then
-            local k = -row0 * r0 + 1e-7
-            if k < hi then
-                hi = math.floor(k)
-            end
-        elseif row0 < 0 then
-            hi = -1
-        end
-        if a1 > 0 then
-            local k = -row1 * r1 + 1e-7
-            if k > lo then
-                lo = math.ceil(k)
-            end
-        elseif a1 < 0 then
-            local k = -row1 * r1 + 1e-7
-            if k < hi then
-                hi = math.floor(k)
-            end
-        elseif row1 < 0 then
-            hi = -1
-        end
-        if a2 > 0 then
-            local k = -row2 * r2 + 1e-7
-            if k > lo then
-                lo = math.ceil(k)
-            end
-        elseif a2 < 0 then
-            local k = -row2 * r2 + 1e-7
-            if k < hi then
-                hi = math.floor(k)
-            end
-        elseif row2 < 0 then
-            hi = -1
-        end
-        if lo <= hi then
-            local iwv, lv = iwRow + dIwX * lo, lRow + dLX * lo
-            for o = (rowIdx + lo) * 4, (rowIdx + hi) * 4, 4 do
-                if iwv > readf32(iwBuf, o) then
-                    writef32(iwBuf, o, iwv)
-                    writeu32(attrBuf, o, base + lv // 1 * 256)
+    -- Span [lo, hi] (offsets from minX) inside all three edges. A pixel centre exactly on an
+    -- edge belongs to one side only (excluded where a > 0), so shared edges draw once.
+    -- Edges with a > 0 bound the span on the left, edges with a < 0 on the right. Which is which
+    -- holds for the whole triangle, so each of the six patterns has its own loop without tests.
+    -- Only a triangle with a horizontal edge (a == 0) takes the general loop.
+    if a0 == 0 or a1 == 0 or a2 == 0 then
+        for _ = minY, maxY do
+            local lo, hi = 0, span
+            if a0 > 0 then
+                local k = -row0 * r0 + 1e-7
+                if k > lo then
+                    lo = math.ceil(k)
                 end
-                iwv += dIwX
-                lv += dLX
+            elseif a0 < 0 then
+                local k = -row0 * r0 + 1e-7
+                if k < hi then
+                    hi = math.floor(k)
+                end
+            elseif row0 < 0 then
+                hi = -1
             end
-            written += hi - lo + 1
+            if a1 > 0 then
+                local k = -row1 * r1 + 1e-7
+                if k > lo then
+                    lo = math.ceil(k)
+                end
+            elseif a1 < 0 then
+                local k = -row1 * r1 + 1e-7
+                if k < hi then
+                    hi = math.floor(k)
+                end
+            elseif row1 < 0 then
+                hi = -1
+            end
+            if a2 > 0 then
+                local k = -row2 * r2 + 1e-7
+                if k > lo then
+                    lo = math.ceil(k)
+                end
+            elseif a2 < 0 then
+                local k = -row2 * r2 + 1e-7
+                if k < hi then
+                    hi = math.floor(k)
+                end
+            elseif row2 < 0 then
+                hi = -1
+            end
+            if lo <= hi then
+                local iwv, lv = iwRow + dIwX * lo, lRow + dLX * lo
+                for o = (rowIdx + lo) * 4, (rowIdx + hi) * 4, 4 do
+                    if iwv > readf32(iwBuf, o) then
+                        writef32(iwBuf, o, iwv)
+                        writeu32(attrBuf, o, base + lv // 1 * 256)
+                    end
+                    iwv += dIwX
+                    lv += dLX
+                end
+                written += hi - lo + 1
+            end
+            row0 += b0
+            row1 += b1
+            row2 += b2
+            iwRow += dIwY
+            lRow += dLY
+            rowIdx += width
         end
-        row0 += b0
-        row1 += b1
-        row2 += b2
-        iwRow += dIwY
-        lRow += dLY
-        rowIdx += width
+    elseif a0 > 0 then
+        if a1 > 0 then
+            for _ = minY, maxY do
+                local lo = math.max(math.ceil(math.max(-row0 * r0, -row1 * r1) + 1e-7), 0)
+                local hi = math.min(math.floor(-row2 * r2 + 1e-7), span)
+                if lo <= hi then
+                    local iwv, lv = iwRow + dIwX * lo, lRow + dLX * lo
+                    for o = (rowIdx + lo) * 4, (rowIdx + hi) * 4, 4 do
+                        if iwv > readf32(iwBuf, o) then
+                            writef32(iwBuf, o, iwv)
+                            writeu32(attrBuf, o, base + lv // 1 * 256)
+                        end
+                        iwv += dIwX
+                        lv += dLX
+                    end
+                    written += hi - lo + 1
+                end
+                row0 += b0
+                row1 += b1
+                row2 += b2
+                iwRow += dIwY
+                lRow += dLY
+                rowIdx += width
+            end
+        elseif a2 > 0 then
+            for _ = minY, maxY do
+                local lo = math.max(math.ceil(math.max(-row0 * r0, -row2 * r2) + 1e-7), 0)
+                local hi = math.min(math.floor(-row1 * r1 + 1e-7), span)
+                if lo <= hi then
+                    local iwv, lv = iwRow + dIwX * lo, lRow + dLX * lo
+                    for o = (rowIdx + lo) * 4, (rowIdx + hi) * 4, 4 do
+                        if iwv > readf32(iwBuf, o) then
+                            writef32(iwBuf, o, iwv)
+                            writeu32(attrBuf, o, base + lv // 1 * 256)
+                        end
+                        iwv += dIwX
+                        lv += dLX
+                    end
+                    written += hi - lo + 1
+                end
+                row0 += b0
+                row1 += b1
+                row2 += b2
+                iwRow += dIwY
+                lRow += dLY
+                rowIdx += width
+            end
+        else
+            for _ = minY, maxY do
+                local lo = math.max(math.ceil(-row0 * r0 + 1e-7), 0)
+                local hi = math.min(math.floor(math.min(-row1 * r1, -row2 * r2) + 1e-7), span)
+                if lo <= hi then
+                    local iwv, lv = iwRow + dIwX * lo, lRow + dLX * lo
+                    for o = (rowIdx + lo) * 4, (rowIdx + hi) * 4, 4 do
+                        if iwv > readf32(iwBuf, o) then
+                            writef32(iwBuf, o, iwv)
+                            writeu32(attrBuf, o, base + lv // 1 * 256)
+                        end
+                        iwv += dIwX
+                        lv += dLX
+                    end
+                    written += hi - lo + 1
+                end
+                row0 += b0
+                row1 += b1
+                row2 += b2
+                iwRow += dIwY
+                lRow += dLY
+                rowIdx += width
+            end
+        end
+    elseif a1 < 0 then
+        for _ = minY, maxY do
+            local lo = math.max(math.ceil(-row2 * r2 + 1e-7), 0)
+            local hi = math.min(math.floor(math.min(-row0 * r0, -row1 * r1) + 1e-7), span)
+            if lo <= hi then
+                local iwv, lv = iwRow + dIwX * lo, lRow + dLX * lo
+                for o = (rowIdx + lo) * 4, (rowIdx + hi) * 4, 4 do
+                    if iwv > readf32(iwBuf, o) then
+                        writef32(iwBuf, o, iwv)
+                        writeu32(attrBuf, o, base + lv // 1 * 256)
+                    end
+                    iwv += dIwX
+                    lv += dLX
+                end
+                written += hi - lo + 1
+            end
+            row0 += b0
+            row1 += b1
+            row2 += b2
+            iwRow += dIwY
+            lRow += dLY
+            rowIdx += width
+        end
+    elseif a2 > 0 then
+        for _ = minY, maxY do
+            local lo = math.max(math.ceil(math.max(-row1 * r1, -row2 * r2) + 1e-7), 0)
+            local hi = math.min(math.floor(-row0 * r0 + 1e-7), span)
+            if lo <= hi then
+                local iwv, lv = iwRow + dIwX * lo, lRow + dLX * lo
+                for o = (rowIdx + lo) * 4, (rowIdx + hi) * 4, 4 do
+                    if iwv > readf32(iwBuf, o) then
+                        writef32(iwBuf, o, iwv)
+                        writeu32(attrBuf, o, base + lv // 1 * 256)
+                    end
+                    iwv += dIwX
+                    lv += dLX
+                end
+                written += hi - lo + 1
+            end
+            row0 += b0
+            row1 += b1
+            row2 += b2
+            iwRow += dIwY
+            lRow += dLY
+            rowIdx += width
+        end
+    else
+        for _ = minY, maxY do
+            local lo = math.max(math.ceil(-row1 * r1 + 1e-7), 0)
+            local hi = math.min(math.floor(math.min(-row0 * r0, -row2 * r2) + 1e-7), span)
+            if lo <= hi then
+                local iwv, lv = iwRow + dIwX * lo, lRow + dLX * lo
+                for o = (rowIdx + lo) * 4, (rowIdx + hi) * 4, 4 do
+                    if iwv > readf32(iwBuf, o) then
+                        writef32(iwBuf, o, iwv)
+                        writeu32(attrBuf, o, base + lv // 1 * 256)
+                    end
+                    iwv += dIwX
+                    lv += dLX
+                end
+                written += hi - lo + 1
+            end
+            row0 += b0
+            row1 += b1
+            row2 += b2
+            iwRow += dIwY
+            lRow += dLY
+            rowIdx += width
+        end
     end
     t.fragments += written
 end

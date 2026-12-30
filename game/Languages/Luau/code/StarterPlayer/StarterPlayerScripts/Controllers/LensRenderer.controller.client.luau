@@ -6,6 +6,6 @@ local Constants = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Constan
 local LensConfig = require(Constants:WaitForChild("LensConfig"))
 
 if LensConfig.ENABLED then
-    local images = Workspace:WaitForChild("UI"):WaitForChild("EditableImages")
-    require(images:WaitForChild("LensViewport")).startLensViewport()
+    local ui = Workspace:WaitForChild("UI")
+    require(ui:WaitForChild("LensViewport")).startLensViewport()
 end

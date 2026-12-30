@@ -1,4 +1,4 @@
--- Compiled from Luau: Workspace/UI/EditableImages/LensSurface.luau
+-- Compiled from Luau: Workspace/UI/LensSurface.luau
 -- Pass-through Luau -> Luau compiler (source files are copied/normalized, not replaced with stubs)
 
 -- Compiled with roblox-ts v3.0.0
