@@ -233,7 +233,8 @@ local function newServer(opts)
             local at = math.max(clock + http.rtt / 2 + math.random() * http.jitter, lastUp)
             lastUp = at
             after(at - clock, function()
-                if server.httpBroken then
+                -- `server.socketStuck`: the socket alone carries nothing any more.
+                if server.httpBroken or server.socketStuck then
                     return
                 end
                 server.posts += 1

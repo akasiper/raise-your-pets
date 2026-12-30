@@ -549,6 +549,39 @@ do
     quiet("wrong guess", server)
 end
 
+-- ── Whom rock holds in the air is shown where they are ──────────────────────
+
+do
+    print("-- Lumina puts a falling player on a thin ledge, 50 ms round trip")
+    local link = { rtt = 0.05, jitter = 0.01, loss = 0.01 }
+    local server, a, b = session({}, { link, link })
+    play(server, FRAME, function(c)
+        local k = idle()
+        k.jump = c == b
+        return k
+    end)
+    play(server, 1.6, still) -- on the way down again
+    -- The ledge is between the middle of the body and the head: Lumina lets nobody fall from there
+    -- and their speed grows. (Once Lumina does, this is a fall like any other.)
+    local p = LUMINA.player(B)
+    LUMINA.shove(B, 14.765126311645686 - p.x, 100169.06108881562 - p.y, -26.13402735627889 - p.z)
+    play(server, 6, still)
+    local worst = 0
+    play(server, 6, still, function()
+        worst = math.max(worst, (peerOff(a, b)))
+    end)
+    print(
+        string.format(
+            "after 12 s their speed is %.0f m/s; the other screen shows them at most %.2f m off",
+            drawn(b).vel.Magnitude,
+            worst
+        )
+    )
+    check("rock still holds them with a growing speed", drawn(b).vel.Magnitude > 100)
+    check("the other screen shows them where they are", worst < 0.15, worst)
+    quiet("ledge", server)
+end
+
 -- ── A lost connection: locked, and nothing done meanwhile ever happens ──────
 
 local function offline(name, cut, mend, opts)
@@ -561,7 +594,7 @@ local function offline(name, cut, mend, opts)
     play(server, 1, still)
     local epoch = LUMINA.player(A).epoch
     cut(server, a)
-    local from, lockedAt = clock, nil
+    local from, lockedAt, toldAt = clock, nil, nil
     local shown = nil
     local moved = 0
     play(server, 5, function(c)
@@ -574,6 +607,9 @@ local function offline(name, cut, mend, opts)
         k.yaw = 0.02
         return k
     end, function()
+        if a.Client.lost() then
+            toldAt = toldAt or clock
+        end
         if a.Client.stalled() then
             lockedAt = lockedAt or clock
             local v = drawn(a)
@@ -586,6 +622,7 @@ local function offline(name, cut, mend, opts)
     end)
     check(name .. ": the controls lock", lockedAt ~= nil and lockedAt - from < 1.3, lockedAt)
     check(name .. ": the picture stands still", moved == 0, moved)
+    check(name .. ": the player is told at once", toldAt == lockedAt, toldAt)
     local cutState = LUMINA.player(A)
     mend(server, a)
     mend = clock
@@ -633,6 +670,109 @@ offline("Lumina unreachable", function(server)
 end, function(server)
     server.httpBroken = false
 end)
+
+-- ── A long frame of the client is no lost connection ────────────────────────
+
+-- The client stands still for `seconds` while the server and Lumina go on. With `hold` what
+-- arrives meanwhile is read after its next frame.
+local function hitch(server, client, seconds, hold)
+    local held, inboxes = {}, {}
+    if hold then
+        for _, r in server.storage.children[1].children do
+            local inbox = r.view(client).OnClientEvent
+            local fire = inbox.fire
+            inboxes[inbox] = fire
+            inbox.fire = function(...)
+                table.insert(held, { fire = fire, args = table.pack(...) })
+            end
+        end
+    end
+    advance(clock + seconds)
+    client.world:sendInput(idle(), FRAME)
+    for inbox, fire in inboxes do
+        inbox.fire = fire
+    end
+    for _, m in held do
+        m.fire(table.unpack(m.args, 1, m.args.n))
+    end
+end
+
+do
+    print("-- long client frames")
+    for _, socket in { false, true } do
+        for _, hold in { false, true } do
+            local server, a = session({ socket = socket }, { table.clone(HOME) })
+            local name = `hitches{if socket then " on the socket" else ""}{if hold
+                then ", answers read late"
+                else ""}`
+            local c = a.Client.prediction
+            local owed, burst, told, stuck, early = 0, 0, nil, nil, 0
+            for _, seconds in { 0.6, 0.9, 0.95, 1, 1.15, 10, 60 } do
+                local stalls = c.stats.stalls
+                hitch(server, a, seconds, hold)
+                owed = math.max(owed, c.carry)
+                told = told or (if a.Client.lost() then seconds else nil)
+                local last = c.p.tick
+                play(server, 1.5, still, function()
+                    told = told or (if a.Client.lost() then seconds else nil)
+                    owed = math.max(owed, c.carry)
+                    if not c.locked then
+                        burst = math.max(burst, c.p.tick - last)
+                    end
+                    last = c.p.tick
+                end)
+                if a.Client.stalled() or off(a) >= 0.05 then
+                    stuck = stuck or seconds
+                end
+                if seconds <= 0.9 and not socket then
+                    early += c.stats.stalls - stalls
+                end
+            end
+            check(name .. ": no ticks owed to later frames", owed < 1.01, owed)
+            check(name .. ": no burst afterwards", burst <= 3, burst)
+            check(name .. ": nobody is told the connection is lost", not told, told)
+            check(name .. ": the player plays on", not stuck, stuck)
+            check(name .. ": short ones never lock", early == 0, early)
+            local walk = idle()
+            walk.moveZ = 1
+            local from = LUMINA.player(A)
+            play(server, 1, function()
+                return walk
+            end)
+            check("walking works after the hitches", distance(from, LUMINA.player(A)) > 5)
+            quiet("hitches", server)
+        end
+    end
+
+    -- The link dies in the same moment: the controls lock and the player hears of it.
+    local server, a = session({}, { table.clone(HOME) })
+    local c = a.Client.prediction
+    a.link.down = true
+    hitch(server, a, 1, false)
+    local from, lockedAt, toldAt = clock, nil, nil
+    play(server, 3, still, function()
+        lockedAt = lockedAt or (if a.Client.stalled() then clock else nil)
+        toldAt = toldAt or (if a.Client.lost() then clock else nil)
+    end)
+    check("a hitch in an outage locks", lockedAt and lockedAt - from < 0.7, lockedAt)
+    check("and is told", toldAt and toldAt - from < 1.5, toldAt)
+    a.link.down = false
+    play(server, 2, still)
+    check("and ends with the outage", not a.Client.stalled() and not a.Client.lost())
+
+    -- Hitches one after the other cannot put the lock off for ever.
+    a.link.down = true
+    from, lockedAt = clock, nil
+    while clock - from < 4 and not lockedAt do
+        hitch(server, a, 0.55, false)
+        lockedAt = if c.locked then clock else nil
+    end
+    check("repeated hitches in an outage lock", lockedAt and lockedAt - from < 1.8, lockedAt)
+    a.link.down = false
+    play(server, 2, still)
+    check("and end with it too", not a.Client.stalled())
+    quiet("hitches in an outage", server)
+end
 
 -- ── Terraform under and near the feet ───────────────────────────────────────
 
@@ -753,6 +893,30 @@ do
         peerOff(a, b)
     )
     quiet("socket", server)
+end
+
+do
+    -- A socket that goes silent without closing: the POSTs take over before anyone is locked.
+    local server, a = session({ socket = true }, { table.clone(HOME) })
+    local stalls = a.Client.prediction.stats.stalls
+    server.socketStuck = true
+    local from = clock
+    local droppedAt = nil
+    play(server, 3, still, function()
+        if #server.warnings > 0 then
+            droppedAt = droppedAt or clock - from
+        end
+    end)
+    check("a silent socket is given up early", droppedAt and droppedAt < 0.7, droppedAt)
+    check("and nobody is locked meanwhile", a.Client.prediction.stats.stalls == stalls)
+    local walk = idle()
+    walk.moveZ = 1
+    local start = LUMINA.player(A)
+    play(server, 1, function()
+        return walk
+    end)
+    check("the POSTs carry on", distance(start, LUMINA.player(A)) > 5)
+    print(string.format("-- silent socket given up after %.0f ms", (droppedAt or 0) * 1000))
 end
 
 do

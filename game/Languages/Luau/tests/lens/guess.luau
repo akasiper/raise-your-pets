@@ -222,6 +222,75 @@ do
     check("a late picture shows when it is done", shown[#shown] == 9, shown[#shown])
 end
 
+-- ── The speed other players are shown moving on at ──────────────────────────
+
+do
+    local Predictor = lens("LensPredict/Predictor")
+    -- A round planet with the ground `above(h, z)` says on top of it (`h`: height over its surface,
+    -- density as in Lumina: rock from Field.SURFACE on). The player starts `up` over it.
+    local function player(above, up)
+        local planet = Field.new({ planet_radius = 420, seed = 7, cave_enabled = false })
+        local terrain = setmetatable({
+            density = function(x, y, z)
+                local h = math.sqrt(x * x + y * y + z * z) - 420
+                return if h < 0 then 1 else above(h, z)
+            end,
+        }, { __index = planet })
+        local p = Predictor.new(terrain)
+        local s = p.state
+        s.px, s.py, s.pz = 0, 420 + up, 0
+        s.shipX, s.cubeX, s.ballX = 200, 200, 200
+        return p
+    end
+    local function run(p, ticks, keys)
+        local out, input = Predictor.newPose(), lens("LensPredict/Ring").blankInput()
+        for k, v in keys or {} do
+            input[k] = v
+        end
+        local x, y, z
+        for _ = 1, ticks do
+            x, y, z = p.state.px, p.state.py, p.state.pz
+            Predictor.step(p, p.tick + 1, input)
+            Predictor.pose(p, out)
+        end
+        local s = p.state
+        local moved = math.sqrt((s.px - x) ^ 2 + (s.py - y) ^ 2 + (s.pz - z) ^ 2) * 30
+        return out.vel.Magnitude, math.sqrt(s.vx ^ 2 + s.vy ^ 2 + s.vz ^ 2), moved
+    end
+    local function open()
+        return -1
+    end
+    local told, own, moved = run(player(open, 30), 10)
+    check("a fall is told as it is", own > 5 and math.abs(told - own) < 1e-3, told - own)
+    told, own = run(player(open, 1.15), 30, { moveZ = 127 })
+    check("a run too", own > 17 and math.abs(told - own) < 0.05, `{told} {own}`)
+    -- The first tick of a run already: nothing shows later than before.
+    local start = player(open, 1.15)
+    run(start, 5)
+    told, own = run(start, 1, { moveZ = 127 })
+    check("and its first tick", own > 5 and math.abs(told - own) < 0.05, `{told} {own}`)
+    -- A thin ledge between the middle of the body and the head: Lumina holds players there, and
+    -- their speed grows.
+    told, own, moved = run(
+        player(function(h)
+            return if h > 30.6 and h < 31.02 then 1 elseif h < 31 then -4 else -1
+        end, 30),
+        60
+    )
+    check("a player held by a ledge does not move", moved == 0 and own > 20, `{moved} {own}`)
+    check("and is not told to fall", told == 0, told)
+    local wall = player(function(_, z)
+        return if z > 5 then 1 else -1
+    end, 1.15)
+    told, own = run(wall, 60, { moveZ = 127 })
+    check(
+        "a player at a wall gets no further",
+        wall.state.pz > 4 and wall.state.pz < 5 and own > 10,
+        `{wall.state.pz} {own}`
+    )
+    check("and is not told to run into it", told < 0.01, told)
+end
+
 -- ── Other players ───────────────────────────────────────────────────────────
 
 do

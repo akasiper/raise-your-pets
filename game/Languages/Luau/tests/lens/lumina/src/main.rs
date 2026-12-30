@@ -25,7 +25,8 @@ use lumina_engine::sim::protocol::{base64_decode, base64_encode};
 use lumina_engine::sim::tick::{Batch, NoSink, TickServer};
 use lumina_engine::sim::vec3::V3;
 use lumina_engine::wire::{frame, put_message, schema};
-use mlua::{Compiler, Lua, Result, Table, Value, Variadic};
+use mlua::chunk::Compiler;
+use mlua::{Lua, Result, Table, Value, Variadic};
 use tower::ServiceExt;
 
 struct Host {
@@ -137,7 +138,7 @@ fn main() {
     let has = |flag: &str| std::env::args().any(|a| a == flag);
     let mut compiler = Compiler::new().set_optimization_level(2).set_debug_level(1);
     if has("--native-types") {
-        compiler = compiler.set_vector_lib("Vector3").set_vector_ctor("new").set_vector_type("Vector3");
+        compiler = compiler.set_vector_ctor("Vector3.new").set_vector_type("Vector3");
         types::install(&lua).expect("types");
     }
     lua.set_compiler(compiler);
@@ -152,7 +153,7 @@ fn run(lua: &Lua, path: &str, codegen: bool) -> Result<()> {
     let host = Arc::new(Mutex::new(Host::new()));
     let t: Table = lua.create_table()?;
     let h = host.clone();
-    t.set("frame", lua.create_function(move |_, (body, now): (mlua::String, f64)| {
+    t.set("frame", lua.create_function(move |_, (body, now): (mlua::LuaString, f64)| {
         let raw = base64_decode(&body.to_string_lossy()).ok_or_else(|| mlua::Error::external("bad base64"))?;
         let reply = h.lock().unwrap().exchange(&raw, now as u64).map_err(mlua::Error::external)?;
         Ok(base64_encode(&reply))
@@ -194,7 +195,7 @@ fn run(lua: &Lua, path: &str, codegen: bool) -> Result<()> {
     let api: Router = sim_routes::router().merge(terrain_stream::router());
     let real: Router = api.clone().merge(stream_routes::router(api));
     let rt = tokio::runtime::Runtime::new()?;
-    t.set("http", lua.create_function(move |l, (path, body): (String, Option<mlua::String>)| {
+    t.set("http", lua.create_function(move |l, (path, body): (String, Option<mlua::LuaString>)| {
         let req = match body {
             Some(b) => Request::post(path).header("content-type", "text/plain").body(Body::from(b.as_bytes().to_vec())),
             None => Request::get(path).body(Body::empty()),
@@ -223,7 +224,7 @@ fn run(lua: &Lua, path: &str, codegen: bool) -> Result<()> {
         l.gc_collect()?;
         Ok(l.used_memory())
     })?)?;
-    t.set("compile", lua.create_function(move |l, (text, name, native): (mlua::String, String, bool)| {
+    t.set("compile", lua.create_function(move |l, (text, name, native): (mlua::LuaString, String, bool)| {
         l.enable_jit(codegen && native);
         let f = l.load(&*text.as_bytes()).set_name(format!("={name}")).into_function();
         l.enable_jit(codegen);

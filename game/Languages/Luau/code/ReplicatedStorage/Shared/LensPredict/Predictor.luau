@@ -13,7 +13,8 @@ local Motion = require(script.Parent.Motion)
 local Ring = require(script.Parent.Ring)
 local View = require(script.Parent.View)
 
-local sqrt, abs, clamp, min, round = math.sqrt, math.abs, math.clamp, math.min, math.round
+local sqrt, abs, clamp, max, min, round =
+    math.sqrt, math.abs, math.clamp, math.max, math.min, math.round
 local TICK = Motion.TICK
 local UNTURNED: CFrame = CFrame.identity
 
@@ -580,9 +581,20 @@ function Predictor.frame(p: any, live: Ring.Input, at: number, dt: number): View
     return out
 end
 
--- What other players see of the newest guess, into `out` (a View).
+-- What other players see of the newest guess, into `out` (a View). They are shown moving on at `vel`,
+-- so it is never more than what the last tick really moved: whom rock holds keeps a speed (pushing
+-- against a wall, or falling onto a ledge) without getting anywhere.
 function Predictor.pose(p: any, out: View.View): View.View
-    View.pose(p.state, p.terrain, out)
+    local s = p.state
+    View.pose(s, p.terrain, out)
+    local x, y, z = Ring.place(p.ring, p.tick - 1)
+    local most = (s.vx * s.vx + s.vy * s.vy + s.vz * s.vz) * TICK
+    if x and most > 0 then
+        local moved = (s.px - x) * s.vx + (s.py - y) * s.vy + (s.pz - z) * s.vz
+        if moved < most then
+            out.vel *= max(moved / most, 0)
+        end
+    end
     return out
 end
 
