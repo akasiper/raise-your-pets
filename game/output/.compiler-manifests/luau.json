@@ -1,6 +1,6 @@
 {
   "language": "luau",
-  "updatedAt": "2026-12-30T03:18:33.945Z",
+  "updatedAt": "2026-12-30T06:38:56.678Z",
   "files": [
     "ReplicatedStorage/Events/MetadataRemote.luau",
     "ReplicatedStorage/Shared/Codec/LuminaFrameDecoder/Api.luau",
