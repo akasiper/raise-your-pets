@@ -456,6 +456,17 @@ local function absorb(p: any, snap: boolean)
     p.shipTurn = if abs(angle) > SNAP_TURN then CFrame.identity else shipTurn
 end
 
+-- Whether this world has the cube, ball and ship. Lumina gives a world all three or none, and says
+-- which with HAS_SHIP. Without them nothing is guessed for them: no bumping into them, no boarding.
+local function adoptProps(p: any, a: any)
+    local props = bit32.btest(a.flags, HAS_SHIP)
+    if (p.terrain.props ~= false) ~= props then
+        p.terrain.props = props
+        p.guessed, p.landed, p.stale = false, false, true
+        p.pathGen = -1
+    end
+end
+
 -- Lumina's snapshot `a` (LensStream.Sim shape, positions also as x / y / z numbers), which has
 -- applied every input up to `a.ackInput`. Returns true when the guess had to be corrected.
 function Predictor.confirm(p: any, a: any): boolean
@@ -470,6 +481,7 @@ function Predictor.confirm(p: any, a: any): boolean
     p.acked = ack
     local stats, s = p.stats, p.work
     stats.confirms += 1
+    adoptProps(p, a)
     local known = Ring.loadState(p.ring, ack, s)
     if not known then
         Ring.copyState(p.state, s)
@@ -506,6 +518,7 @@ function Predictor.reset(p: any, a: any, tick: number)
         p.state.yaw = p.input.yaw
     end
     Ring.clear(p.ring)
+    adoptProps(p, a)
     adopt(p.state, a, true, p.terrain.gen)
     adoptBall(p.state, a)
     p.tick, p.acked, p.serverTick = tick, a.ackInput, a.tick

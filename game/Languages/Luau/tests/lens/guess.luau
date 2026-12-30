@@ -383,3 +383,45 @@ do
         )
     )
 end
+
+-- ── Worlds with and without the cube, ball and ship ─────────────────────────
+
+do
+    local Predictor, Sim = lens("LensPredict/Predictor"), lens("LensStream/Sim")
+    local Ring = lens("LensPredict/Ring")
+    local a = Sim.snapshot()
+    for _, c in FIXTURES["wire-v2.json"]().cases do
+        if c.name == "snapshot_walking" then
+            Sim.readSnapshot(unhex(c.hex), 0, a)
+        end
+    end
+    check("the recorded world has a ship", bit32.btest(a.flags, Sim.HAS_SHIP))
+    local p = Predictor.new(Field.new({ planet_radius = 420, seed = 7, cave_enabled = false }))
+    local s = p.state
+    a.x, a.y, a.z, a.vx, a.vy, a.vz = s.px, s.py, s.pz, 0, 0, 0
+    a.fx, a.fy, a.fz, a.ux, a.uy, a.uz = s.basisX, s.basisY, s.basisZ, s.upX, s.upY, s.upZ
+    a.shipSent = false
+    local out, input = Predictor.newPose(), Ring.blankInput()
+    local function board()
+        input.interact = true
+        Predictor.step(p, p.tick + 1, input)
+        return Predictor.pose(p, out).flags
+    end
+
+    a.flags = bit32.band(a.flags, bit32.bnot(Sim.HAS_SHIP + Sim.NEAR_SHIP))
+    Predictor.reset(p, a, a.tick)
+    Predictor.pose(p, out)
+    check(
+        "no ship is guessed without Lumina's", not bit32.btest(out.flags, Sim.HAS_SHIP), out.flags
+    )
+    check("nor offered for boarding", not bit32.btest(out.flags, Sim.NEAR_SHIP), out.flags)
+    check("nor boarded", not bit32.btest(board(), Sim.ON_SHIP), out.flags)
+
+    a.flags += Sim.HAS_SHIP
+    a.tick, a.ackInput = a.tick + 1, p.tick
+    Predictor.confirm(p, a)
+    Predictor.pose(p, out)
+    check("a ship Lumina has is guessed", bit32.btest(out.flags, Sim.HAS_SHIP), out.flags)
+    check("and offered for boarding", bit32.btest(out.flags, Sim.NEAR_SHIP), out.flags)
+    check("and boarded", bit32.btest(board(), Sim.ON_SHIP), out.flags)
+end
